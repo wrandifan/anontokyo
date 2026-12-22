@@ -1,4 +1,4 @@
-/*
+﻿/*
 ** Taiga
 ** Copyright (C) 2010-2021, Eren Okka
 **
@@ -22,18 +22,61 @@
 #include "base/format.h"
 #include "base/string.h"
 #include "sync/service.h"
+#include <filesystem>
+
 #include "taiga/app.h"
 #include "taiga/config.h"
 #include "taiga/settings.h"
 
 namespace taiga {
 
+namespace {
+
+// The installer puts a file named "installed.txt" next to the program. Then the
+// user's data lives in %AppData%\anontokyo\data (the program folder may be read-only
+// and is replaced on upgrades); without it, data stays in a "data" folder beside the
+// program (portable zip).
+bool IsInstalled(const std::wstring& exe_dir) {
+  std::error_code ec;
+  return std::filesystem::exists(std::filesystem::path(exe_dir) / L"installed.txt", ec);
+}
+
+// Files that ship with the program (theme, anime-relations) are copied into the
+// user's data folder, because the program reads them from there.
+void SeedDataFolder(const std::wstring& exe_dir, const std::wstring& data_dir) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  const fs::path from = fs::path(exe_dir) / L"data";
+  const fs::path to = data_dir;
+  if (!fs::exists(from, ec)) return;
+  fs::create_directories(to / L"db", ec);
+  fs::copy(from / L"theme", to / L"theme", fs::copy_options::recursive | fs::copy_options::skip_existing, ec);
+  const auto relations = from / L"db" / L"anime-relations.txt";
+  const auto target = to / L"db" / L"anime-relations.txt";
+  if (fs::exists(relations, ec) &&
+      (!fs::exists(target, ec) || fs::last_write_time(relations, ec) > fs::last_write_time(target, ec)))
+    fs::copy_file(relations, target, fs::copy_options::overwrite_existing, ec);
+}
+
+}  // namespace
+
 std::wstring GetDataPath() {
   std::wstring path;
 
+  const std::wstring exe_dir = GetPathOnly(app.GetModulePath());
+  if (IsInstalled(exe_dir)) {
+    path = GetKnownFolderPath(FOLDERID_RoamingAppData);
+    AddTrailingSlash(path);
+    path += L"anontokyo";
+    AddTrailingSlash(path);
+    path += L"data\\";
+    SeedDataFolder(exe_dir, path);
+    return path;
+  }
+
 #ifdef TAIGA_PORTABLE
   // Return current path in portable mode
-  path = GetPathOnly(app.GetModulePath());
+  path = exe_dir;
 #else
   // Return %AppData% folder
   path = GetKnownFolderPath(FOLDERID_RoamingAppData);

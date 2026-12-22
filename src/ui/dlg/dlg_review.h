@@ -61,6 +61,7 @@ private:
   int SelectedFinding() const;  // index into findings_, or -1
   void KeepOne();
   void SelectAllRows();
+  void Decide();  // pick a candidate / put in Unknown for a file with no confident match
   void FetchSubtitles();
   void RebuildKindFilter();
   std::vector<std::string> filter_kinds_;  // combo item i+1 -> kind

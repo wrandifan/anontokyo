@@ -1,4 +1,4 @@
-/*
+﻿/*
 ** Taiga
 ** Copyright (C) 2010-2021, Eren Okka
 **
@@ -86,7 +86,7 @@ void ExecuteCommand(const std::wstring& str, WPARAM wParam, LPARAM lParam) {
   // CheckUpdates()
   //   Checks for a new version of the program.
   if (command == L"CheckUpdates") {
-    ui::ShowDialog(ui::Dialog::Update);
+    ExecuteLink(L"https://github.com/wrandifan/anontokyo/releases");  // no automatic updater in this fork
 
   // Exit(), Quit()
   //   Exits from Taiga.

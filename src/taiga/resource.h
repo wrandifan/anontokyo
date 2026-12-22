@@ -10,6 +10,7 @@
 #define IDD_ANIME_INFO_PAGE03                   199
 #define IDD_REVIEW                              200
 #define IDD_SCHEDULE                            201
+#define IDD_ORGANIZE                            202
 #define IDD_ANIME_LIST                          114
 #define IDD_FEED_CONDITION                      115
 #define IDD_FEED_FILTER                         116
@@ -185,6 +186,16 @@
 #define IDC_CHECK_SCHEDULE_CN                   1219
 #define IDC_CHECK_SCHEDULE_KR                   1220
 #define IDC_CHECK_SCHEDULE_OTHERCC              1221
+#define IDC_COMBO_ORGANIZE_MODE                 1222
+#define IDC_BUTTON_ORGANIZE_PREVIEW             1223
+#define IDC_LIST_ORGANIZE                       1224
+#define IDC_STATIC_ORGANIZE_INFO                1225
+#define IDC_BUTTON_ORGANIZE_APPLY               1226
+#define IDC_BUTTON_ORGANIZE_UNDO                1227
+#define IDC_BUTTON_REVIEW_ORGANIZE              1228
+#define IDC_BUTTON_REVIEW_MATCH                 1229
+#define IDC_CHECK_ORGANIZE_AUTO                 1230
+#define IDC_BUTTON_ORGANIZE_SETTINGS            1231
 #define IDC_LIST_ADVANCED_SETTINGS              1106
 #define IDC_LIST_EVENT                          1107
 #define IDC_LIST_FEED_FILTER_ANIME              1108

@@ -49,6 +49,7 @@
 #include "ui/dlg/dlg_anime_list.h"
 #include "ui/dlg/dlg_history.h"
 #include "ui/dlg/dlg_review.h"
+#include "ui/dlg/dlg_organize.h"
 #include "ui/dlg/dlg_schedule.h"
 #include "ui/dlg/dlg_main.h"
 #include "ui/dlg/dlg_search.h"
@@ -87,6 +88,9 @@ BOOL MainDialog::OnInitDialog() {
   // Create controls
   CreateDialogControls();
 
+  // Pipeline: organize new files by itself, if the user turned that on
+  ui::StartAutomation();
+
   // Start process timer
   taiga::timers.Initialize();
 
@@ -116,7 +120,7 @@ BOOL MainDialog::OnInitDialog() {
 
   if (!sync::IsUserAccountAvailable()) {
     win::TaskDialog dlg(TAIGA_APP_NAME, TD_ICON_INFORMATION);
-    dlg.SetMainInstruction(L"Welcome to Taiga!");
+    dlg.SetMainInstruction(L"Welcome to anontokyo!");
     dlg.SetContent(L"Would you like set up your account now?");
     dlg.AddButton(L"Yes", IDYES);
     dlg.AddButton(L"No", IDNO);
@@ -477,7 +481,7 @@ BOOL MainDialog::PreTranslateMessage(MSG* pMsg) {
         }
         // Help
         case VK_F1: {
-          ExecuteLink(L"https://taiga.moe/#support");
+          ExecuteLink(L"https://github.com/wrandifan/anontokyo/issues");
           return TRUE;
         }
         // Various

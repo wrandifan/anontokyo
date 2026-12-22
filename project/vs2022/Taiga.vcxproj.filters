@@ -1284,6 +1284,12 @@
     <ClInclude Include="..\..\src\organize\airing.h">
       <Filter>organize</Filter>
     </ClInclude>
+    <ClCompile Include="..\..\src\ui\dlg\dlg_organize.cpp">
+      <Filter>organize</Filter>
+    </ClCompile>
+    <ClInclude Include="..\..\src\ui\dlg\dlg_organize.h">
+      <Filter>organize</Filter>
+    </ClInclude>
     <ClCompile Include="..\..\src\ui\tasks.cpp">
       <Filter>organize</Filter>
     </ClCompile>

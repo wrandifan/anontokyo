@@ -1,0 +1,1 @@
+This file makes anontokyo keep your data in %AppData%\anontokyo instead of next to the program.

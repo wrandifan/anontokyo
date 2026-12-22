@@ -27,10 +27,10 @@ LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
     {
         BLOCK "0409FDE9"
         {
-            VALUE "CompanyName", "erengy"
+            VALUE "CompanyName", "anontokyo contributors (based on Taiga by erengy)"
             VALUE "FileDescription", "anontokyo"
             VALUE "FileVersion", TAIGA_VERSION_STRING
-            VALUE "InternalName", "Taiga"
+            VALUE "InternalName", "anontokyo"
             VALUE "OriginalFilename", "anontokyo.exe"
             VALUE "ProductName", "anontokyo"
             VALUE "ProductVersion", TAIGA_VERSION_STRING

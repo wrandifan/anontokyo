@@ -1,4 +1,4 @@
-/*
+﻿/*
 ** Taiga
 ** Copyright (C) 2010-2021, Eren Okka
 **
@@ -118,8 +118,10 @@ BOOL AboutDialog::OnInitDialog() {
       L"{\\fonttbl"
       L"{\\f0\\fnil\\fcharset0 Segoe UI;}"
       L"}"
-      L"\\fs24\\b " TAIGA_APP_NAME L"\\b0  " + StrToWstr(taiga::version().to_string()) + L"\\line\\fs18\\par "
-      L"\\b Author:\\b0\\line "
+      L"\\fs24\\b " TAIGA_APP_NAME L"\\b0  0.2.0\\line\\fs18 a fork of Taiga " + StrToWstr(taiga::version().to_string()) + L"\\par "
+      L"\\b anontokyo:\\b0\\line "
+      L"Library organizer, Japanese subtitles (Hato), airing schedule. Not affiliated with the Taiga project.\\line\\par "
+      L"\\b Taiga author:\\b0\\line "
       L"erengy (Eren Okka)\\line\\par "
       L"\\b Contributors:\\b0\\line "
       L"saka, Diablofan, slevir, LordGravewish, rr-, sunjayc, ConnorKrammer, Soinou, Jiyuu, ryban, tollyx,\\line "
@@ -139,11 +141,10 @@ BOOL AboutDialog::OnInitDialog() {
       L"{\\field{\\*\\fldinst{HYPERLINK \"https://github.com/JuliaLang/utf8proc\"}}{\\fldrslt{utf8proc " + GetLibraryVersion(kUtf8proc) + L"}}}, "
       L"{\\field{\\*\\fldinst{HYPERLINK \"https://github.com/madler/zlib\"}}{\\fldrslt{zlib " + GetLibraryVersion(kZlib) + L"}}}\\line\\par "
       L"\\b Links:\\b0\\line "
-      L"\u2022 {\\field{\\*\\fldinst{HYPERLINK \"https://taiga.moe\"}}{\\fldrslt{Home page}}}\\line "
-      L"\u2022 {\\field{\\*\\fldinst{HYPERLINK \"https://github.com/erengy/taiga\"}}{\\fldrslt{GitHub repository}}}\\line "
-      L"\u2022 {\\field{\\*\\fldinst{HYPERLINK \"https://anilist.co/forum/thread/2846/1\"}}{\\fldrslt{AniList thread}}}\\line "
-      L"\u2022 {\\field{\\*\\fldinst{HYPERLINK \"https://discord.gg/yeGNktZ\"}}{\\fldrslt{Discord server}}}\\line "
-      L"\u2022 {\\field{\\*\\fldinst{HYPERLINK \"https://twitter.com/taigaapp\"}}{\\fldrslt{Twitter account}}}"
+      L"\u2022 {\\field{\\*\\fldinst{HYPERLINK \"https://github.com/wrandifan/anontokyo\"}}{\\fldrslt{anontokyo on GitHub}}}\\line "
+      L"\u2022 {\\field{\\*\\fldinst{HYPERLINK \"https://github.com/erengy/taiga\"}}{\\fldrslt{Taiga on GitHub}}}\\line "
+      L"\u2022 {\\field{\\*\\fldinst{HYPERLINK \"https://github.com/SonicSandbox/hato\"}}{\\fldrslt{Hato (subtitles)}}}\\line "
+      L"\u2022 {\\field{\\*\\fldinst{HYPERLINK \"https://mkvtoolnix.download\"}}{\\fldrslt{MKVToolNix}}}"
       L"}";
   rich_edit_.SetTextEx(WstrToStr(text));
 

@@ -1,4 +1,4 @@
-/*
+﻿/*
 ** Taiga
 ** Copyright (C) 2010-2021, Eren Okka
 **
@@ -138,11 +138,9 @@ BOOL App::InitInstance() {
   if (settings.GetShareDiscordEnabled())
     link::discord::Initialize();
 
-  if (settings.GetAppBehaviorCheckForUpdates()) {
-    ui::ShowDialog(ui::Dialog::Update);
-  } else {
-    ui::ShowDialog(ui::Dialog::Main);
-  }
+  // anontokyo never contacts the Taiga update server (it would send the user name
+  // and could offer to replace this program with upstream Taiga).
+  ui::ShowDialog(ui::Dialog::Main);
 
   return TRUE;
 }

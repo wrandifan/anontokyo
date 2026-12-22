@@ -474,6 +474,7 @@
     <ClCompile Include="..\..\src\ui\dlg\dlg_review.cpp" />
     <ClCompile Include="..\..\src\ui\embed_subs.cpp" />
     <ClCompile Include="..\..\src\ui\tasks.cpp" />
+    <ClCompile Include="..\..\src\ui\dlg\dlg_organize.cpp" />
     <ClCompile Include="..\..\src\ui\dlg\dlg_schedule.cpp" />
     <ClCompile Include="..\..\src\organize\airing.cpp" />
     <ClCompile Include="..\..\src\ui\hato.cpp" />
@@ -669,6 +670,7 @@
     <ClInclude Include="..\..\src\ui\dlg\dlg_review.h" />
     <ClInclude Include="..\..\src\ui\embed_subs.h" />
     <ClInclude Include="..\..\src\ui\tasks.h" />
+    <ClInclude Include="..\..\src\ui\dlg\dlg_organize.h" />
     <ClInclude Include="..\..\src\ui\dlg\dlg_schedule.h" />
     <ClInclude Include="..\..\src\organize\airing.h" />
     <ClInclude Include="..\..\src\ui\hato.h" />

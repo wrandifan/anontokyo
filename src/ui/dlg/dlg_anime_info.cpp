@@ -1,4 +1,4 @@
-/*
+﻿/*
 ** Taiga
 ** Copyright (C) 2010-2021, Eren Okka
 **
@@ -580,7 +580,7 @@ void AnimeDialog::Refresh(bool image, bool series_info, bool my_info, bool conne
   // Set content
   if (anime_id_ == anime::ID_NOTINLIST) {
     std::vector<int> passive_links;
-    std::wstring content = L"Taiga was unable to identify this title, and needs your help.\n\n";
+    std::wstring content = L"anontokyo was unable to identify this title, and needs your help.\n\n";
     if (!scores_.empty()) {
       int count = 0;
       content += L"Please choose the correct anime from the list below:\n\n";

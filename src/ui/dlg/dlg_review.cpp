@@ -18,6 +18,8 @@
 */
 
 #include "ui/dlg/dlg_review.h"
+#include "ui/dlg/dlg_organize.h"
+#include "ui/dlg/dlg_input.h"
 #include "ui/tasks.h"
 
 #include <algorithm>
@@ -169,6 +171,7 @@ ScanResult RunScan(const std::wstring& root, const std::wstring& relations_path,
   organize::Options options;
   options.root = root;
   options.skip_folders = organize::Options::DefaultSkipFolders();
+  ApplyOrganizerSettings(options);
 
   organize::MatchCache cache;
   cache.Load(cache_path);
@@ -317,6 +320,14 @@ BOOL ReviewDialog::OnCommand(WPARAM wParam, LPARAM lParam) {
       FetchSubtitles();
       return TRUE;
 
+    case IDC_BUTTON_REVIEW_MATCH:
+      Decide();
+      return TRUE;
+
+    case IDC_BUTTON_REVIEW_ORGANIZE:
+      DlgOrganize.Show(GetWindowHandle());
+      return TRUE;
+
     case IDC_BUTTON_REVIEW_SELECTALL:
       SelectAllRows();
       return TRUE;
@@ -380,7 +391,7 @@ void ReviewDialog::OnSize(UINT uMsg, UINT nType, SIZE size) {
   const struct {
     int id;
     int width;
-  } buttons[] = {{IDC_BUTTON_REVIEW_SCAN, 100}, {IDC_BUTTON_REVIEW_KEEP, 90}, {IDC_BUTTON_REVIEW_FETCH, 110},
+  } buttons[] = {{IDC_BUTTON_REVIEW_SCAN, 100}, {IDC_BUTTON_REVIEW_ORGANIZE, 95}, {IDC_BUTTON_REVIEW_MATCH, 80}, {IDC_BUTTON_REVIEW_KEEP, 90}, {IDC_BUTTON_REVIEW_FETCH, 110},
                  {IDC_BUTTON_REVIEW_OPEN, 90}, {IDC_BUTTON_REVIEW_SELECTALL, 75},
                  {IDC_BUTTON_REVIEW_DISMISS, 70}};
   for (const auto& b : buttons) {
@@ -484,6 +495,98 @@ std::wstring ReviewDialog::DetailsText(const organize::Finding& finding) const {
     }
   }
   return Join(parts, L"  |  ");
+}
+
+// For a file with no confident AniList match: choose one of the candidates (or
+// enter an AniList id), or put the title in Unknown. The decision is remembered in
+// the match cache, so the next Organize run files it accordingly. "Skip" is Dismiss.
+void ReviewDialog::Decide() {
+  const int index = SelectedFinding();
+  if (index < 0 || (findings_[index].kind != "low-match" && findings_[index].kind != "no-match")) {
+    SetDlgItemText(IDC_STATIC_REVIEW_STATUS, L"Select a low-match or no-match row first.");
+    return;
+  }
+  const auto finding = findings_[index];
+  // The title the matcher looked up is quoted in the reason
+  const auto first = finding.reason.find(L'\''), last = finding.reason.rfind(L'\'');
+  if (first == std::wstring::npos || last <= first) return;
+  const std::wstring title = finding.reason.substr(first + 1, last - first - 1);
+
+  std::vector<int> ids;
+  for (const auto& detail : finding.details) {
+    const auto at = detail.rfind(L"[AniList ");
+    ids.push_back(at == std::wstring::npos ? 0 : _wtoi(detail.c_str() + at + 9));
+  }
+
+  enum : UINT { kUnknown = 1, kById = 2, kBase = 10 };
+  HMENU menu = ::CreatePopupMenu();
+  ::AppendMenu(menu, MF_STRING | MF_GRAYED, 0, (L"Which show is \"" + title + L"\"?").c_str());
+  for (size_t i = 0; i < finding.details.size(); ++i) {
+    std::wstring label = finding.details[i].substr(0, 110);
+    for (size_t pos = 0; (pos = label.find(L'&', pos)) != std::wstring::npos; pos += 2) label.insert(pos, 1, L'&');
+    ::AppendMenu(menu, MF_STRING | (ids[i] ? 0 : MF_GRAYED), kBase + static_cast<UINT>(i), label.c_str());
+  }
+  ::AppendMenu(menu, MF_SEPARATOR, 0, nullptr);
+  ::AppendMenu(menu, MF_STRING, kById, L"Enter an AniList id...");
+  ::AppendMenu(menu, MF_STRING, kUnknown, L"Put in Unknown");
+  POINT cursor;
+  ::GetCursorPos(&cursor);
+  ::SetForegroundWindow(GetWindowHandle());
+  const UINT choice = ::TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, cursor.x, cursor.y, 0,
+                                       GetWindowHandle(), nullptr);
+  ::DestroyMenu(menu);
+  if (choice == 0) return;
+
+  int id = 0;
+  bool unknown = choice == kUnknown;
+  if (choice == kById) {
+    InputDialog dlg;
+    dlg.title = L"AniList id";
+    dlg.info = L"AniList id of the show (the number at the end of its anilist.co/anime/ link):";
+    dlg.SetNumbers(true, 1, 99999999, 1);
+    dlg.Show(GetWindowHandle());
+    if (dlg.result != IDOK) return;
+    id = _wtoi(dlg.text.c_str());
+    if (id <= 0) return;
+  } else if (choice >= kBase) {
+    id = ids[choice - kBase];
+  }
+
+  SetDlgItemText(IDC_STATIC_REVIEW_STATUS, L"Saving your decision...");
+  const auto cache_path = DataFile(L"anilist_cache.json");
+  const auto key = KeyOf(finding);
+  std::thread([this, title, id, unknown, cache_path, key]() {
+    organize::MatchCache cache;
+    cache.Load(cache_path);
+    organize::AniListCatalog catalog;
+    organize::Matcher matcher(catalog, cache);
+    std::wstring error;
+    if (unknown) {
+      matcher.DecideUnknown(title);
+    } else if (const auto media = catalog.ById(id)) {
+      matcher.DecideMatch(title, *media);
+    } else {
+      error = L"Could not look up AniList id {}."_format(id);
+    }
+    if (error.empty()) cache.Save(cache_path);
+    ui::PostToUi([this, error, key, unknown, title]() {
+      if (!error.empty()) {
+        SetDlgItemText(IDC_STATIC_REVIEW_STATUS, error.c_str());
+        return;
+      }
+      for (size_t i = 0; i < findings_.size(); ++i)
+        if (KeyOf(findings_[i]) == key) {
+          findings_.erase(findings_.begin() + i);
+          break;
+        }
+      SaveResults();
+      RefreshList();
+      const std::wstring message =
+          (unknown ? L"Remembered: \"" + title + L"\" goes to Unknown." : L"Remembered the match for \"" + title + L"\".") +
+          L" Run Organize to file it.";
+      SetDlgItemText(IDC_STATIC_REVIEW_STATUS, message.c_str());
+    });
+  }).detach();
 }
 
 // Lets the user pick which copy of a duplicate episode stays. The others (and

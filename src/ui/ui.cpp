@@ -1,4 +1,4 @@
-/*
+﻿/*
 ** Taiga
 ** Copyright (C) 2010-2021, Eren Okka
 **
@@ -494,7 +494,7 @@ bool OnAnimeFolderNotFound() {
   win::TaskDialog dlg;
   dlg.SetWindowTitle(L"Folder Not Found");
   dlg.SetMainIcon(TD_ICON_INFORMATION);
-  dlg.SetMainInstruction(L"Taiga couldn't find the folder of this anime. "
+  dlg.SetMainInstruction(L"anontokyo couldn't find the folder of this anime. "
                          L"Would you like to set it manually?");
   dlg.AddButton(L"Yes", IDYES);
   dlg.AddButton(L"No", IDNO);
