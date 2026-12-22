@@ -25,14 +25,10 @@ namespace sync {
 
 enum class ServiceId {
   Unknown,
-  MyAnimeList,
-  Kitsu,
   AniList,
 };
 
-constexpr std::array<ServiceId, 3> kServiceIds{
-  ServiceId::MyAnimeList,
-  ServiceId::Kitsu,
+constexpr std::array<ServiceId, 1> kServiceIds{
   ServiceId::AniList
 };
 

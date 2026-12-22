@@ -26,8 +26,6 @@
 #include "media/anime_db.h"
 #include "media/anime_util.h"
 #include "sync/anilist_util.h"
-#include "sync/kitsu_util.h"
-#include "sync/myanimelist_util.h"
 #include "sync/service.h"
 #include "taiga/dummy.h"
 #include "taiga/settings.h"
@@ -124,12 +122,6 @@ std::wstring ReplaceVariables(const std::wstring& str,
     fields[L"rewatching"] = ToWstr(anime_item->GetMyRewatching());
     fields[L"notes"] = anime_item->GetMyNotes();
     switch (sync::GetCurrentServiceId()) {
-      case sync::ServiceId::MyAnimeList:
-        fields[L"animeurl"] = sync::myanimelist::GetAnimePage(*anime_item);
-        break;
-      case sync::ServiceId::Kitsu:
-        fields[L"animeurl"] = sync::kitsu::GetAnimePage(*anime_item);
-        break;
       case sync::ServiceId::AniList:
         fields[L"animeurl"] = sync::anilist::GetAnimePage(*anime_item);
         break;

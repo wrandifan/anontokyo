@@ -17,20 +17,28 @@
 */
 
 #include <algorithm>
+#include <cstdlib>
+#include <windowsx.h>
 #include <set>
 
 #include <windows/win/clipboard.h>
 #include <windows/win/version.h>
 
+#include "base/file.h"
+#include "base/json.h"
 #include "base/format.h"
 #include "base/gfx.h"
 #include "base/string.h"
 #include "media/library/list_util.h"
+#include "media/library/queue.h"
 #include "media/anime_db.h"
 #include "media/anime_filter.h"
 #include "media/anime_util.h"
 #include "ui/resource.h"
 #include "sync/service.h"
+#include "sync/anilist.h"
+#include "taiga/path.h"
+#include <cstdio>
 #include "taiga/resource.h"
 #include "taiga/settings.h"
 #include "taiga/timer.h"
@@ -61,12 +69,24 @@ enum AnimeListTooltips {
 
 AnimeListDialog DlgAnimeList;
 
+// Tab parameters below this value are anime::MyStatus; custom list tabs use
+// kCustomTabParamBase + index into anime::db.custom_lists.
+constexpr LPARAM kCustomTabParamBase = 1000;
+
+// Temporary: traces tab events to data\tabdebug.log
+void TabTrace(const std::wstring& text) {
+  const auto file = taiga::GetPath(taiga::Path::Data) + L"tabdebug.log";
+  FILE* f = _wfopen(file.c_str(), L"a, ccs=UTF-8");
+  if (f) { fwprintf(f, L"%s\n", text.c_str()); fclose(f); }
+}
+
 AnimeListDialog::AnimeListDialog()
     : current_status_(anime::MyStatus::Watching) {
 }
 
 BOOL AnimeListDialog::OnInitDialog() {
   // Create tab control
+  tab.parent = this;
   tab.Attach(GetDlgItem(IDC_TAB_MAIN));
 
   // Create main list
@@ -106,6 +126,8 @@ BOOL AnimeListDialog::OnInitDialog() {
                          ui::TranslateMyStatus(status, false).c_str());
   }
 
+  // Custom list tabs are added by RefreshTabs()
+
   // Track mouse leave event for the list view
   TRACKMOUSEEVENT tme = {0};
   tme.cbSize = sizeof(TRACKMOUSEEVENT);
@@ -115,6 +137,7 @@ BOOL AnimeListDialog::OnInitDialog() {
 
   // Refresh
   RefreshList(anime::MyStatus::Watching);
+  LoadTabOrder();
   RefreshTabs(anime::MyStatus::Watching);
 
   // Success
@@ -185,7 +208,32 @@ INT_PTR AnimeListDialog::DialogProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM 
 
         int tab_index = tab.HitTest();
         if (tab_index > -1) {
-          int status = tab.GetItemParam(tab_index);
+          const auto param = tab.GetItemParam(tab_index);
+          if (param >= kCustomTabParamBase) {
+            // Dropped on a custom list tab: add to that list
+            const auto index = static_cast<size_t>(param - kCustomTabParamBase);
+            if (index < anime::db.custom_lists.size()) {
+              const auto& list_name = anime::db.custom_lists[index];
+              for (const auto& id : anime_ids) {
+                auto item = anime::db.Find(id);
+                if (!item)
+                  continue;
+                if (!item->IsInList())
+                  anime::db.AddToList(id, anime::MyStatus::PlanToWatch);
+                auto lists = item->GetMyCustomLists();
+                if (std::find(lists.begin(), lists.end(), list_name) != lists.end())
+                  continue;
+                lists.push_back(list_name);
+                library::QueueItem queue_item;
+                queue_item.anime_id = id;
+                queue_item.custom_lists = lists;
+                queue_item.mode = library::QueueItemMode::Update;
+                library::queue.Add(queue_item);
+              }
+            }
+            break;
+          }
+          int status = static_cast<int>(param);
           if (anime_item->IsInList()) {
             ExecuteCommand(L"EditStatus({})"_format(status), 0,
                           reinterpret_cast<LPARAM>(&anime_ids));
@@ -309,6 +357,33 @@ INT_PTR AnimeListDialog::DialogProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM 
 ////////////////////////////////////////////////////////////////////////////////
 
 void AnimeListDialog::OnContextMenu(HWND hwnd, POINT pt) {
+  // Empty space next to the tabs: offer a new custom list
+  bool in_tab_strip = false;
+  if (pt.x != -1) {
+    POINT client = pt;
+    ::ScreenToClient(tab.GetWindowHandle(), &client);
+    RECT first{};
+    RECT window;
+    ::GetClientRect(tab.GetWindowHandle(), &window);
+    TabCtrl_GetItemRect(tab.GetWindowHandle(), 0, &first);
+    TCHITTESTINFO info{client, 0};
+    in_tab_strip = client.x >= 0 && client.x < window.right && client.y >= 0 &&
+                   client.y <= first.bottom + 4 &&
+                   TabCtrl_HitTest(tab.GetWindowHandle(), &info) < 0;
+  }
+  if (in_tab_strip) {
+    HMENU menu = ::CreatePopupMenu();
+    ::AppendMenu(menu, MF_STRING, 1, L"New custom list...");
+    const int choice = ::TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, pt.x, pt.y, 0,
+                                        GetWindowHandle(), nullptr);
+    ::DestroyMenu(menu);
+    if (choice == 1) {
+      std::vector<int> no_anime;
+      ExecuteCommand(L"NewCustomList()", 0, reinterpret_cast<LPARAM>(&no_anime));
+    }
+    return;
+  }
+
   if (HitTestListHeader(listview, pt))
     hwnd = listview.GetHeader();
 
@@ -328,7 +403,8 @@ void AnimeListDialog::OnContextMenu(HWND hwnd, POINT pt) {
       }
       ui::Menus.UpdateAll(GetCurrentItem());
       const auto command = ui::Menus.Show(DlgMain.GetWindowHandle(), pt.x, pt.y, menu_name.c_str());
-      if (command == L"EditDelete()")
+      if (command == L"EditDelete()" || command.rfind(L"ToggleCustomList(", 0) == 0 ||
+          command == L"NewCustomList()")
         parameter = reinterpret_cast<LPARAM>(&anime_ids);
       if (command == L"InvertSelection") {
         for (int i = 0; i < listview.GetItemCount(); ++i) {
@@ -1320,13 +1396,235 @@ LRESULT AnimeListDialog::OnListCustomDraw(LPARAM lParam) {
 
 /* Tab control */
 
+// Picking a tab up: it follows the cursor as a floating label, the other tabs
+// make room for it live, and dropping it keeps the new order (saved on this
+// computer only).
+LRESULT AnimeListDialog::TabControl::WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
+  const auto end_drag = [this]() {
+    if (ghost) {
+      ::DestroyWindow(ghost);
+      ghost = nullptr;
+    }
+    dragging = false;
+    press_index = -1;
+  };
+
+  switch (uMsg) {
+    case WM_LBUTTONDOWN: {
+      press_index = HitTest();
+      press_point = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+      dragging = false;
+      break;
+    }
+    case WM_MOUSEMOVE: {
+      if (press_index >= 0 && (wParam & MK_LBUTTON)) {
+        if (!dragging && std::abs(GET_X_LPARAM(lParam) - press_point.x) > 6) {
+          dragging = true;
+          ::SetCapture(hwnd);
+
+          // The floating label
+          const auto param = GetItemParam(press_index);
+          const auto text = parent->TabText(param);
+          HDC dc = ::GetDC(hwnd);
+          HFONT font = reinterpret_cast<HFONT>(::SendMessage(hwnd, WM_GETFONT, 0, 0));
+          HGDIOBJ old = ::SelectObject(dc, font);
+          SIZE size{};
+          ::GetTextExtentPoint32W(dc, text.c_str(), static_cast<int>(text.size()), &size);
+          ::SelectObject(dc, old);
+          ::ReleaseDC(hwnd, dc);
+          ghost = ::CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE |
+                                        WS_EX_TOPMOST,
+                                    L"STATIC", text.c_str(), WS_POPUP | WS_BORDER | SS_CENTER | SS_CENTERIMAGE,
+                                    0, 0, size.cx + 24, size.cy + 10, hwnd, nullptr, nullptr, nullptr);
+          if (ghost) {
+            ::SendMessage(ghost, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+            ::SetLayeredWindowAttributes(ghost, 0, 215, LWA_ALPHA);
+            ::ShowWindow(ghost, SW_SHOWNOACTIVATE);
+          }
+        }
+        if (dragging) {
+          POINT cursor;
+          ::GetCursorPos(&cursor);
+          if (ghost)
+            ::SetWindowPos(ghost, HWND_TOPMOST, cursor.x + 14, cursor.y + 14, 0, 0,
+                           SWP_NOSIZE | SWP_NOACTIVATE);
+
+          // Make room: the tab under the cursor trades places with the held one
+          int target = HitTest();
+          if (target < 0) {
+            POINT client = cursor;
+            ::ScreenToClient(hwnd, &client);
+            RECT last{}, first{};
+            const int count = GetItemCount();
+            if (count > 0 && TabCtrl_GetItemRect(hwnd, count - 1, &last) &&
+                TabCtrl_GetItemRect(hwnd, 0, &first) && client.x >= last.right &&
+                client.y >= first.top && client.y <= first.bottom + 4)
+              target = count - 1;  // past the last tab: to the end
+          }
+          if (target >= 0 && target != press_index) {
+            parent->MoveTabLive(press_index, target);
+            press_index = target;
+          }
+          ::SetCursor(::LoadCursor(nullptr, IDC_SIZEALL));
+          return 0;
+        }
+      }
+      break;
+    }
+    case WM_LBUTTONUP: {
+      if (dragging) {
+        end_drag();
+        ::ReleaseCapture();
+        parent->CommitTabOrder();
+        return 0;
+      }
+      press_index = -1;
+      break;
+    }
+    case WM_CAPTURECHANGED:
+    case WM_CANCELMODE:
+      if (dragging) {
+        end_drag();
+        parent->CommitTabOrder();
+      }
+      press_index = -1;
+      break;
+  }
+
+  return WindowProcDefault(hwnd, uMsg, wParam, lParam);
+}
+
+std::wstring AnimeListDialog::TabText(LPARAM param) {
+  if (param >= kCustomTabParamBase) {
+    const auto index = static_cast<size_t>(param - kCustomTabParamBase);
+    if (index < anime::db.custom_lists.size()) {
+      const auto& name = anime::db.custom_lists[index];
+      // How many anime are in this list (any status), pending changes included
+      int count = 0;
+      for (const auto& [id, item] : anime::db.items) {
+        if (!item.IsInList()) continue;
+        const auto lists = item.GetMyCustomLists();
+        if (std::find(lists.begin(), lists.end(), name) != lists.end()) ++count;
+      }
+      auto text = name;
+      ReplaceString(text, L"&", L"&&");
+      return text + L" (" + ToWstr(count) + L")";
+    }
+    return L"";
+  }
+  return ui::TranslateMyStatus(static_cast<anime::MyStatus>(param), true);
+}
+
+// Moves one tab in place while it is being dragged
+void AnimeListDialog::MoveTabLive(int from, int to) {
+  const int count = tab.GetItemCount();
+  if (from < 0 || to < 0 || from >= count || to >= count || from == to)
+    return;
+  const auto param = tab.GetItemParam(from);
+  const auto text = TabText(param);
+  tab.SetRedraw(FALSE);
+  tab.DeleteItem(from);
+  tab.InsertItem(to, text.c_str(), param);
+  tab.SetCurrentlySelected(to);
+  tab.SetRedraw(TRUE);
+  tab.RedrawWindow(nullptr, nullptr, RDW_ERASE | RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN);
+}
+
+// Remembers the order the tabs are in now
+void AnimeListDialog::CommitTabOrder() {
+  tab_order_.clear();
+  for (int i = 0; i < tab.GetItemCount(); ++i)
+    tab_order_.push_back(TabKey(tab.GetItemParam(i)));
+  SaveTabOrder();
+}
+
+// Key of a tab in the saved order: "s<status>" or "l:<custom list name>"
+std::wstring AnimeListDialog::TabKey(LPARAM param) {
+  if (param >= kCustomTabParamBase) {
+    const auto index = static_cast<size_t>(param - kCustomTabParamBase);
+    if (index < anime::db.custom_lists.size())
+      return L"l:" + anime::db.custom_lists[index];
+    return L"";
+  }
+  return L"s" + std::to_wstring(static_cast<int>(param));
+}
+
+void AnimeListDialog::LoadTabOrder() {
+  tab_order_.clear();
+  std::string content;
+  Json json;
+  if (!ReadFromFile(taiga::GetPath(taiga::Path::Data) + L"tab_order.json", content) ||
+      !JsonParseString(content, json) || !json.is_object() || !json.contains("order"))
+    return;
+  for (const auto& key : json["order"])
+    if (key.is_string())
+      tab_order_.push_back(StrToWstr(key.get<std::string>()));
+}
+
+void AnimeListDialog::SaveTabOrder() const {
+  Json json;
+  json["order"] = Json::array();
+  for (const auto& key : tab_order_)
+    json["order"].push_back(WstrToStr(key));
+  SaveToFile(json.dump(1), taiga::GetPath(taiga::Path::Data) + L"tab_order.json");
+}
+
+// Moves a tab (status or custom list) to another tab's position. The order is
+// kept on this computer only.
+void AnimeListDialog::MoveTab(int from_tab, int to_tab) {
+  TabTrace(L"MoveTab " + std::to_wstring(from_tab) + L" -> " + std::to_wstring(to_tab));
+  const int count = tab.GetItemCount();
+  if (from_tab < 0 || to_tab < 0 || from_tab >= count || to_tab >= count)
+    return;
+
+  std::vector<std::wstring> order;
+  for (int i = 0; i < count; ++i)
+    order.push_back(TabKey(tab.GetItemParam(i)));
+  const auto moved = order[from_tab];
+  order.erase(order.begin() + from_tab);
+  order.insert(order.begin() + to_tab, moved);
+  tab_order_ = order;
+  SaveTabOrder();
+
+  // Keep the moved tab selected
+  const auto param = tab.GetItemParam(from_tab);
+  if (param >= kCustomTabParamBase) {
+    current_custom_list_ = moved.substr(2);
+  } else {
+    current_status_ = static_cast<anime::MyStatus>(param);
+    current_custom_list_.clear();
+  }
+  RefreshTabs();
+}
+
 LRESULT AnimeListDialog::OnTabNotify(LPARAM lParam) {
+  TabTrace(L"tab notify code " + std::to_wstring(static_cast<int>(reinterpret_cast<LPNMHDR>(lParam)->code)));
   switch (reinterpret_cast<LPNMHDR>(lParam)->code) {
+    // Right click on empty space next to the tabs: new custom list
+    case NM_RCLICK: {
+      TCHITTESTINFO info{};
+      const DWORD pos = ::GetMessagePos();
+      info.pt = {GET_X_LPARAM(pos), GET_Y_LPARAM(pos)};
+      POINT screen = info.pt;
+      ::ScreenToClient(tab.GetWindowHandle(), &info.pt);
+      if (TabCtrl_HitTest(tab.GetWindowHandle(), &info) < 0) {
+        HMENU menu = ::CreatePopupMenu();
+        ::AppendMenu(menu, MF_STRING, 1, L"New custom list...");
+        const int choice = ::TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, screen.x,
+                                            screen.y, 0, GetWindowHandle(), nullptr);
+        ::DestroyMenu(menu);
+        if (choice == 1) {
+          std::vector<int> no_anime;
+          ExecuteCommand(L"NewCustomList()", 0, reinterpret_cast<LPARAM>(&no_anime));
+        }
+        return TRUE;
+      }
+      break;
+    }
+
     // Tab select
     case TCN_SELCHANGE: {
-      int tab_index = tab.GetCurrentlySelected();
-      const auto status = static_cast<anime::MyStatus>(tab.GetItemParam(tab_index));
-      RefreshList(status);
+      SelectTab(tab.GetCurrentlySelected());
       break;
     }
   }
@@ -1352,6 +1650,25 @@ anime::MyStatus AnimeListDialog::GetCurrentStatus() {
   return current_status_;
 }
 
+const std::wstring& AnimeListDialog::GetCurrentCustomList() const {
+  return current_custom_list_;
+}
+
+void AnimeListDialog::SelectTab(int tab_index) {
+  const auto param = tab.GetItemParam(tab_index);
+
+  if (param >= kCustomTabParamBase) {
+    const auto index = static_cast<size_t>(param - kCustomTabParamBase);
+    if (index < anime::db.custom_lists.size()) {
+      current_custom_list_ = anime::db.custom_lists[index];
+      RefreshList(current_status_, true);
+      return;
+    }
+  }
+
+  RefreshList(static_cast<anime::MyStatus>(param));
+}
+
 int AnimeListDialog::GetListIndex(int anime_id) {
   auto it = listview.id_cache.find(anime_id);
   return it != listview.id_cache.end() ? it->second : -1;
@@ -1363,7 +1680,8 @@ void AnimeListDialog::RebuildIdCache() {
     listview.id_cache[listview.GetItemParam(i)] = i;
 }
 
-void AnimeListDialog::RefreshList(std::optional<anime::MyStatus> status) {
+void AnimeListDialog::RefreshList(std::optional<anime::MyStatus> status,
+                                  bool custom_list_tab) {
   if (!IsWindow())
     return;
 
@@ -1375,8 +1693,11 @@ void AnimeListDialog::RefreshList(std::optional<anime::MyStatus> status) {
     current_position = listview.GetTopIndex() + listview.GetCountPerPage() - 1;
 
   // Remember current status
-  if (status && *status != anime::MyStatus::NotInList)
+  if (status && *status != anime::MyStatus::NotInList) {
     current_status_ = *status;
+    if (!custom_list_tab)
+      current_custom_list_.clear();
+  }
 
   // Disable drawing
   listview.SetRedraw(FALSE);
@@ -1398,7 +1719,11 @@ void AnimeListDialog::RefreshList(std::optional<anime::MyStatus> status) {
     if (IsDeletedFromList(anime_item))
       continue;
     if (!group_view) {
-      if (anime_item.GetMyRewatching()) {
+      if (!current_custom_list_.empty()) {
+        const auto& lists = anime_item.GetMyCustomLists();
+        if (std::find(lists.begin(), lists.end(), current_custom_list_) == lists.end())
+          continue;
+      } else if (anime_item.GetMyRewatching()) {
         if (current_status_ != anime::MyStatus::Watching)
           continue;
       } else if (current_status_ != anime_item.GetMyStatus()) {
@@ -1507,26 +1832,68 @@ void AnimeListDialog::RefreshTabs(std::optional<anime::MyStatus> status) {
     return;
 
   // Remember last index
-  if (status && *status != anime::MyStatus::NotInList)
+  if (status && *status != anime::MyStatus::NotInList) {
     current_status_ = *status;
+    current_custom_list_.clear();
+  }
 
   // Disable drawing
   tab.SetRedraw(FALSE);
 
-  // Refresh text
-  for (const auto status : anime::kMyStatuses) {
-    tab.SetItemText(static_cast<int>(status) - 1, ui::TranslateMyStatus(status, true).c_str());
+  // Rebuild the tabs in the saved order. Anything not in the saved order
+  // (new custom lists, first run) goes at the end, statuses first.
+  std::vector<std::pair<std::wstring, LPARAM>> tabs;  // key, param
+  for (const auto status : anime::kMyStatuses)
+    tabs.push_back({L"s" + std::to_wstring(static_cast<int>(status)), static_cast<LPARAM>(status)});
+  for (size_t i = 0; i < anime::db.custom_lists.size(); ++i)
+    tabs.push_back({L"l:" + anime::db.custom_lists[i], kCustomTabParamBase + static_cast<LPARAM>(i)});
+
+  std::vector<std::pair<std::wstring, LPARAM>> ordered;
+  for (const auto& key : tab_order_) {
+    const auto it = std::find_if(tabs.begin(), tabs.end(), [&](const auto& t) { return t.first == key; });
+    if (it != tabs.end()) {
+      ordered.push_back(*it);
+      tabs.erase(it);
+    }
+  }
+  ordered.insert(ordered.end(), tabs.begin(), tabs.end());
+
+  tab.DeleteAllItems();
+  int index = 0;
+  for (const auto& [key, param] : ordered) {
+    tab.InsertItem(index++, TabText(param).c_str(), param);
+  }
+
+  // The selected custom list may be gone (e.g. removed on AniList)
+  bool list_gone = false;
+  int custom_index = -1;
+  if (!current_custom_list_.empty()) {
+    const auto it = std::find(anime::db.custom_lists.begin(), anime::db.custom_lists.end(),
+                              current_custom_list_);
+    if (it == anime::db.custom_lists.end()) {
+      current_custom_list_.clear();
+      list_gone = true;
+    } else {
+      custom_index = static_cast<int>(it - anime::db.custom_lists.begin());
+    }
   }
 
   // Select related tab
   bool group_view = !DlgMain.search_bar.filters.text[kSidebarItemAnimeList].empty();
-  int tab_index = static_cast<int>(current_status_);
-  if (group_view) {
-    tab_index = -1;
-  } else {
-    tab_index--;
+  int tab_index = -1;
+  if (!group_view) {
+    const LPARAM wanted = custom_index > -1 ? kCustomTabParamBase + custom_index
+                                            : static_cast<LPARAM>(current_status_);
+    for (int i = 0; i < tab.GetItemCount(); ++i) {
+      if (tab.GetItemParam(i) == wanted) {
+        tab_index = i;
+        break;
+      }
+    }
   }
   tab.SetCurrentlySelected(tab_index);
+  if (list_gone)
+    RefreshList(current_status_);
 
   // Redraw
   tab.SetRedraw(TRUE);
@@ -1546,8 +1913,7 @@ void AnimeListDialog::GoToPreviousTab() {
 
   tab.SetCurrentlySelected(tab_index);
 
-  const auto status = static_cast<anime::MyStatus>(tab.GetItemParam(tab_index));
-  RefreshList(status);
+  SelectTab(tab_index);
 }
 
 void AnimeListDialog::GoToNextTab() {
@@ -1562,8 +1928,7 @@ void AnimeListDialog::GoToNextTab() {
 
   tab.SetCurrentlySelected(tab_index);
 
-  const auto status = static_cast<anime::MyStatus>(tab.GetItemParam(tab_index));
-  RefreshList(status);
+  SelectTab(tab_index);
 }
 
 ////////////////////////////////////////////////////////////////////////////////

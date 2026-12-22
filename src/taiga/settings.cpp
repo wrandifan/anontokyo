@@ -298,24 +298,11 @@ void Settings::SetModified() {
 ////////////////////////////////////////////////////////////////////////////////
 
 std::wstring GetCurrentUserDisplayName() {
-  switch (sync::GetCurrentServiceId()) {
-    case sync::ServiceId::Kitsu: {
-      const auto display_name = settings.GetSyncServiceKitsuDisplayName();
-      if (!display_name.empty())
-        return display_name;
-      break;
-    }
-  }
-
   return GetCurrentUsername();
 }
 
 std::wstring GetCurrentUsername() {
   switch (sync::GetCurrentServiceId()) {
-    case sync::ServiceId::MyAnimeList:
-      return settings.GetSyncServiceMalUsername();
-    case sync::ServiceId::Kitsu:
-      return settings.GetSyncServiceKitsuUsername();
     case sync::ServiceId::AniList:
       return settings.GetSyncServiceAniListUsername();
     default:

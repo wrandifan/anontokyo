@@ -1,4 +1,4 @@
-/*
+﻿/*
 ** Taiga
 ** Copyright (C) 2010-2021, Eren Okka
 **
@@ -98,7 +98,11 @@ BOOL TorrentDialog::OnInitDialog() {
   toolbar_.InsertButton(2, ui::kIcon16_Download, 101, fsState, fsStyle, 0, L"Download marked torrents", NULL);
   toolbar_.InsertButton(3, ui::kIcon16_Cross,    102, fsState, fsStyle, 0, L"Discard all", NULL);
   toolbar_.InsertButton(4, 0, 0, 0, BTNS_SEP, NULL, NULL, NULL);
-  toolbar_.InsertButton(5, ui::kIcon16_Settings, 103, fsState, fsStyle, 0, L"Settings", NULL);
+  // Same switch as "Enable torrent filters" in Settings > Torrents > Filters
+  toolbar_.InsertButton(5, taiga::settings.GetTorrentFilterEnabled() ? ui::kIcon16_FunnelTick : ui::kIcon16_FunnelCross, 104,
+                        fsState | (taiga::settings.GetTorrentFilterEnabled() ? TBSTATE_PRESSED : 0),
+                        fsStyle | BTNS_CHECK, 0, L"Filters", L"Enable torrent filters (applies when torrents are checked)");
+  toolbar_.InsertButton(6, ui::kIcon16_Settings, 103, fsState, fsStyle, 0, L"Settings", NULL);
 
   // Create rebar
   rebar_.Attach(GetDlgItem(IDC_REBAR_TORRENT));
@@ -166,6 +170,16 @@ BOOL TorrentDialog::OnCommand(WPARAM wParam, LPARAM lParam) {
       }
       if (save_archive)
         track::aggregator.archive.Save();
+      return TRUE;
+    }
+    // Torrent filters on/off
+    case 104: {
+      const bool enable = !taiga::settings.GetTorrentFilterEnabled();
+      taiga::settings.SetTorrentFilterEnabled(enable);
+      taiga::settings.Save();
+      toolbar_.PressButton(104, enable);
+      toolbar_.SetButtonImage(toolbar_.GetButtonIndex(104), enable ? ui::kIcon16_FunnelTick : ui::kIcon16_FunnelCross);
+      ChangeStatusText(enable ? L"Torrent filters are on." : L"Torrent filters are off.");
       return TRUE;
     }
     // Settings

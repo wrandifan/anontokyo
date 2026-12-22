@@ -62,6 +62,7 @@ public:
 
 public:
   std::map<int, Item> items;
+  std::vector<std::wstring> custom_lists;  // user's AniList custom list names, in AniList order
 
 private:
   void ReadDatabaseNode(pugi::xml_node& database_node);

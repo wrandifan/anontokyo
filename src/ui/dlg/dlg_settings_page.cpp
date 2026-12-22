@@ -33,8 +33,6 @@
 #include "media/library/history.h"
 #include "ui/resource.h"
 #include "sync/anilist_util.h"
-#include "sync/myanimelist.h"
-#include "sync/myanimelist_util.h"
 #include "taiga/announce.h"
 #include "taiga/app.h"
 #include "taiga/path.h"
@@ -80,8 +78,6 @@ void SettingsPage::Create() {
     SETRESOURCEID(kSettingsPageRecognitionMedia, IDD_SETTINGS_RECOGNITION_MEDIA);
     SETRESOURCEID(kSettingsPageRecognitionStream, IDD_SETTINGS_RECOGNITION_STREAM);
     SETRESOURCEID(kSettingsPageServicesMain, IDD_SETTINGS_SERVICES_MAIN);
-    SETRESOURCEID(kSettingsPageServicesMal, IDD_SETTINGS_SERVICES_MAL);
-    SETRESOURCEID(kSettingsPageServicesKitsu, IDD_SETTINGS_SERVICES_KITSU);
     SETRESOURCEID(kSettingsPageServicesAniList, IDD_SETTINGS_SERVICES_ANILIST);
     SETRESOURCEID(kSettingsPageSharingDiscord, IDD_SETTINGS_SHARING_DISCORD);
     SETRESOURCEID(kSettingsPageSharingHttp, IDD_SETTINGS_SHARING_HTTP);
@@ -112,22 +108,6 @@ BOOL SettingsPage::OnInitDialog() {
       }
       combo.SetWindowHandle(nullptr);
       CheckDlgButton(IDC_CHECK_START_LOGIN, taiga::settings.GetSyncAutoOnStart());
-      break;
-    }
-    // Services > MyAnimeList
-    case kSettingsPageServicesMal: {
-      SetDlgItemText(IDC_EDIT_USER_MAL, taiga::settings.GetSyncServiceMalUsername().c_str());
-      if (taiga::settings.GetSyncServiceMalAccessToken().empty()) {
-        SetDlgItemText(IDC_BUTTON_MAL_AUTH, L"Authorize...");
-      } else {
-        SetDlgItemText(IDC_BUTTON_MAL_AUTH, L"Re-authorize...");
-      }
-      break;
-    }
-    // Services > Kitsu
-    case kSettingsPageServicesKitsu: {
-      SetDlgItemText(IDC_EDIT_USER_KITSU, taiga::settings.GetSyncServiceKitsuEmail().c_str());
-      SetDlgItemText(IDC_EDIT_PASS_KITSU, Base64Decode(taiga::settings.GetSyncServiceKitsuPassword()).c_str());
       break;
     }
     // Services > AniList
@@ -569,17 +549,7 @@ BOOL SettingsPage::OnCommand(WPARAM wParam, LPARAM lParam) {
           std::wstring auth_pin;
           if (ui::EnterAuthorizationPin(L"AniList", auth_pin)) {
             taiga::settings.SetSyncServiceAniListToken(auth_pin);
-          }
-          return TRUE;
-        }
-
-        // Authorize MyAnimeList
-        case IDC_BUTTON_MAL_AUTH: {
-          std::wstring code_verifier;
-          sync::myanimelist::RequestAuthorizationCode(code_verifier);
-          std::wstring authorization_code;
-          if (ui::EnterAuthorizationPin(L"MyAnimeList", authorization_code)) {
-            sync::myanimelist::RequestAccessToken(authorization_code, code_verifier);
+            taiga::settings.Save();  // keep the sign-in even if the app is closed abnormally
           }
           return TRUE;
         }
@@ -859,9 +829,7 @@ LRESULT SettingsPage::OnNotify(int idCtrl, LPNMHDR pnmh) {
     case NM_RETURN: {
       switch (pnmh->idFrom) {
         // Execute link
-        case IDC_LINK_ACCOUNT_ANILIST:
-        case IDC_LINK_ACCOUNT_KITSU:
-        case IDC_LINK_ACCOUNT_MAL: {
+        case IDC_LINK_ACCOUNT_ANILIST: {
           PNMLINK pNMLink = reinterpret_cast<PNMLINK>(pnmh);
           ExecuteCommand(pNMLink->item.szUrl);
           return TRUE;

@@ -1,4 +1,4 @@
-/*
+﻿/*
 ** Taiga
 ** Copyright (C) 2010-2021, Eren Okka
 **
@@ -29,6 +29,8 @@
 #include "media/anime_filter.h"
 
 constexpr unsigned int WM_TAIGA_SHOWMENU = WM_USER + 1337;
+constexpr unsigned int WM_TAIGA_QUICKSCAN = WM_USER + 1338;
+constexpr unsigned int WM_TAIGA_RUNONUI = WM_USER + 1340;  // lParam: heap std::function<void()>
 
 namespace ui {
 
@@ -52,9 +54,11 @@ enum SidebarItems {
   kSidebarItemAnimeList,
   kSidebarItemHistory,
   kSidebarItemStats,
+  kSidebarItemReview,
   kSidebarItemSeparator2,
   kSidebarItemSearch,
   kSidebarItemSeasons,
+  kSidebarItemSchedule,
   kSidebarItemFeeds
 };
 

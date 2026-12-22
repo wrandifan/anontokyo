@@ -38,8 +38,6 @@ constexpr auto Fall = Season::Name::Fall;
 
 bool ShiftedSeasons() {
   switch (sync::GetCurrentServiceId()) {
-    case sync::ServiceId::MyAnimeList:
-      return false;  // Winter: January, February, March
     default:
       return true;  // Winter: December, January, February
   }

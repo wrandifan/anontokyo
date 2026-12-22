@@ -1,0 +1,32 @@
+diff --git a/anitomy/keyword.cpp b/anitomy/keyword.cpp
+index ce726fb..5667524 100644
+--- a/anitomy/keyword.cpp
++++ b/anitomy/keyword.cpp
+@@ -47,7 +47,8 @@ KeywordManager::KeywordManager() {
+       L"VORBIS",
+       L"ATMOS", L"DOLBY ATMOS",
+       // Audio language
+-      L"DUALAUDIO", L"DUAL AUDIO"});
++      L"DUALAUDIO", L"DUAL AUDIO", L"DUAL-AUDIO",  // anontokyo: forms the Python anitopy knows
++      L"MULTIAUDIO", L"MULTI AUDIO", L"MULTI-AUDIO"});
+   Add(kElementAudioTerm, options_unidentifiable, {
+       L"OPUS"});  // e.g. "Opus.COLORs"
+ 
+@@ -100,7 +101,7 @@ KeywordManager::KeywordManager() {
+   Add(kElementSubtitles, options_default, {
+       L"ASS", L"BIG5", L"DUB", L"DUBBED", L"HARDSUB", L"HARDSUBS", L"RAW",
+       L"SOFTSUB", L"SOFTSUBS", L"SUB", L"SUBBED", L"SUBTITLED",
+-      L"MULTISUB", L"MULTI SUB"});
++      L"MULTISUB", L"MULTI SUB", L"MULTI-SUBS", L"MULTI SUBS"});
+ 
+   Add(kElementVideoTerm, options_default, {
+       // Frame rate
+@@ -181,7 +182,7 @@ void KeywordManager::Peek(const string_t& filename,
+                           std::vector<TokenRange>& preidentified_tokens) const {
+   using entry_t = std::pair<ElementCategory, std::vector<string_t>>;
+   static const std::vector<entry_t> entries{
+-    {kElementAudioTerm, {L"Dual Audio"}},
++    {kElementAudioTerm, {L"Dual Audio", L"Multi Audio"}},
+     {kElementVideoTerm, {L"H264", L"H.264", L"h264", L"h.264"}},
+     {kElementVideoResolution, {L"480p", L"720p", L"1080p", L"2160p"}},
+     {kElementSource, {L"Blu-Ray"}}

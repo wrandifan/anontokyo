@@ -51,6 +51,9 @@ static void ValidateQueueItem(QueueItem& item, const anime::Item& anime_item) {
   if (item.notes)
     if (anime_item.GetMyNotes() == *item.notes)
       item.notes.reset();
+  if (item.custom_lists)
+    if (anime_item.GetMyCustomLists() == *item.custom_lists)
+      item.custom_lists.reset();
   if (item.date_start)
     if (anime_item.GetMyDateStart() == *item.date_start)
       item.date_start.reset();
@@ -79,6 +82,7 @@ void Queue::Add(QueueItem& item, bool save) {
           !item.enable_rewatching &&
           !item.rewatched_times &&
           !item.notes &&
+          !item.custom_lists &&
           !item.date_start &&
           !item.date_finish)
         return;
@@ -105,6 +109,8 @@ void Queue::Add(QueueItem& item, bool save) {
               it->rewatched_times = *item.rewatched_times;
             if (item.notes)
               it->notes = *item.notes;
+            if (item.custom_lists)
+              it->custom_lists = *item.custom_lists;
             if (item.date_start)
               it->date_start = *item.date_start;
             if (item.date_finish)
@@ -241,6 +247,8 @@ QueueItem* Queue::FindItem(int anime_id, QueueSearch search_mode) {
         return item.episode.has_value();
       case QueueSearch::Notes:
         return item.notes.has_value();
+      case QueueSearch::CustomLists:
+        return item.custom_lists.has_value();
       case QueueSearch::RewatchedTimes:
         return item.rewatched_times.has_value();
       case QueueSearch::Rewatching:

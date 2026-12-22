@@ -150,6 +150,7 @@ struct MyInformation {
   Date date_finish;
   std::wstring last_updated;
   std::wstring notes;
+  std::vector<std::wstring> custom_lists;  // AniList custom list names
 };
 
 struct LocalInformation {

@@ -1,6 +1,7 @@
-/*
-** Taiga
-** Copyright (C) 2010-2021, Eren Okka
+﻿/*
+** anontokyo, a fork of Taiga 1.4.1
+** Copyright (C) 2010-2021, Eren Okka (Taiga)
+** Copyright (C) 2026, anontokyo contributors
 **
 ** This program is free software: you can redistribute it and/or modify
 ** it under the terms of the GNU General Public License as published by
@@ -20,26 +21,16 @@
 
 #include <string>
 
-namespace anime {
-class Season;
-}
-namespace library {
-struct QueueItem;
-}
+namespace ui {
 
-namespace sync::kitsu {
+// A small panel at the bottom right of the main window with one row (text and its
+// own progress bar) for every running background task. UI thread only.
+//
+// `key` names the task ("hato", "embed", "review"); setting it again updates the
+// row. `total` 0 means unknown (animated bar).
+void SetTask(const std::wstring& key, const std::wstring& text, size_t done = 0, size_t total = 0);
 
-void AuthenticateUser();
-void GetUser();
-void GetLibraryEntries(const int page = 0);
-void GetMetadataById(const int id);
-void GetSeason(const anime::Season season, const int page = 0);
-void SearchTitle(const std::wstring& title);
-void AddLibraryEntry(const library::QueueItem& queue_item);
-void DeleteLibraryEntry(const int id);
-void UpdateLibraryEntry(const library::QueueItem& queue_item);
+// Removes the row; the panel goes away when no task is left.
+void EndTask(const std::wstring& key);
 
-bool IsUserAuthenticated();
-void InvalidateUserAuthentication();
-
-}  // namespace sync::kitsu
+}  // namespace ui

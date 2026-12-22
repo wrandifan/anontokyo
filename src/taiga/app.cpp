@@ -118,7 +118,7 @@ BOOL App::InitInstance() {
 
   // Check another instance
   if (!options.allow_multiple_instances) {
-    if (CheckInstance(TAIGA_APP_MUTEX, L"TaigaMainW")) {
+    if (CheckInstance(TAIGA_APP_MUTEX, L"AnontokyoMainW")) {
       LOGD(L"Another instance of Taiga is running.");
       return FALSE;
     }

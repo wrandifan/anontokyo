@@ -27,8 +27,6 @@
 #include "media/anime_util.h"
 #include "media/library/queue.h"
 #include "sync/anilist.h"
-#include "sync/kitsu.h"
-#include "sync/myanimelist.h"
 #include "sync/service.h"
 #include "taiga/http.h"
 #include "taiga/settings.h"
@@ -45,12 +43,6 @@ void AuthenticateUser() {
       GetCurrentServiceName()));
 
   switch (GetCurrentServiceId()) {
-    case ServiceId::MyAnimeList:
-      myanimelist::RefreshAccessToken();
-      break;
-    case ServiceId::Kitsu:
-      kitsu::AuthenticateUser();
-      break;
     case ServiceId::AniList:
       anilist::AuthenticateUser();
       break;
@@ -63,12 +55,6 @@ void GetUser() {
       GetCurrentServiceName()));
 
   switch (GetCurrentServiceId()) {
-    case ServiceId::MyAnimeList:
-      myanimelist::GetUser();
-      break;
-    case ServiceId::Kitsu:
-      kitsu::GetUser();
-      break;
     case ServiceId::AniList:
       break;
   }
@@ -80,12 +66,6 @@ void GetLibraryEntries() {
       GetCurrentServiceName()));
 
   switch (GetCurrentServiceId()) {
-    case ServiceId::MyAnimeList:
-      myanimelist::GetLibraryEntries();
-      break;
-    case ServiceId::Kitsu:
-      kitsu::GetLibraryEntries();
-      break;
     case ServiceId::AniList:
       anilist::GetLibraryEntries();
       break;
@@ -97,12 +77,6 @@ void GetMetadataById(const int id) {
       GetCurrentServiceName()));
 
   switch (GetCurrentServiceId()) {
-    case ServiceId::MyAnimeList:
-      myanimelist::GetMetadataById(id);
-      break;
-    case ServiceId::Kitsu:
-      kitsu::GetMetadataById(id);
-      break;
     case ServiceId::AniList:
       anilist::GetMetadataById(id);
       break;
@@ -115,12 +89,6 @@ void GetSeason(const anime::Season season) {
       GetCurrentServiceName(), ui::TranslateSeason(season)));
 
   switch (GetCurrentServiceId()) {
-    case ServiceId::MyAnimeList:
-      myanimelist::GetSeason(season);
-      break;
-    case ServiceId::Kitsu:
-      kitsu::GetSeason(season);
-      break;
     case ServiceId::AniList:
       anilist::GetSeason(season);
       break;
@@ -132,12 +100,6 @@ void SearchTitle(const std::wstring& title) {
       GetCurrentServiceName(), title));
 
   switch (GetCurrentServiceId()) {
-    case ServiceId::MyAnimeList:
-      myanimelist::SearchTitle(title);
-      break;
-    case ServiceId::Kitsu:
-      kitsu::SearchTitle(title);
-      break;
     case ServiceId::AniList:
       anilist::SearchTitle(title);
       break;
@@ -152,13 +114,6 @@ void Synchronize() {
     // Allow downloading lists without authentication
     } else if (IsUserAccountAvailable()) {
       switch (GetCurrentServiceId()) {
-        case ServiceId::MyAnimeList:
-          // MyAnimeList does not allow this, but we need to display an error
-          GetLibraryEntries();
-          break;
-        case ServiceId::Kitsu:
-          GetUser();
-          break;
         case ServiceId::AniList:
           GetLibraryEntries();
           break;
@@ -184,12 +139,6 @@ void AddLibraryEntry(const library::QueueItem& queue_item) {
       GetCurrentServiceName(), anime::GetPreferredTitle(*anime_item)));
 
   switch (GetCurrentServiceId()) {
-    case ServiceId::MyAnimeList:
-      myanimelist::AddLibraryEntry(queue_item);
-      break;
-    case ServiceId::Kitsu:
-      kitsu::AddLibraryEntry(queue_item);
-      break;
     case ServiceId::AniList:
       anilist::AddLibraryEntry(queue_item);
       break;
@@ -205,12 +154,6 @@ void DeleteLibraryEntry(const int id) {
       GetCurrentServiceName(), anime::GetPreferredTitle(*anime_item)));
 
   switch (GetCurrentServiceId()) {
-    case ServiceId::MyAnimeList:
-      myanimelist::DeleteLibraryEntry(id);
-      break;
-    case ServiceId::Kitsu:
-      kitsu::DeleteLibraryEntry(id);
-      break;
     case ServiceId::AniList:
       anilist::DeleteLibraryEntry(id);
       break;
@@ -226,12 +169,6 @@ void UpdateLibraryEntry(const library::QueueItem& queue_item) {
       GetCurrentServiceName(), anime::GetPreferredTitle(*anime_item)));
 
   switch (GetCurrentServiceId()) {
-    case ServiceId::MyAnimeList:
-      myanimelist::UpdateLibraryEntry(queue_item);
-      break;
-    case ServiceId::Kitsu:
-      kitsu::UpdateLibraryEntry(queue_item);
-      break;
     case ServiceId::AniList:
       anilist::UpdateLibraryEntry(queue_item);
       break;
@@ -263,10 +200,6 @@ void DownloadImage(const int anime_id, const std::wstring& image_url) {
 
 bool IsUserAuthenticated() {
   switch (GetCurrentServiceId()) {
-    case ServiceId::MyAnimeList:
-      return myanimelist::IsUserAuthenticated();
-    case ServiceId::Kitsu:
-      return kitsu::IsUserAuthenticated();
     case ServiceId::AniList:
       return anilist::IsUserAuthenticated();
     default:
@@ -276,12 +209,6 @@ bool IsUserAuthenticated() {
 
 void InvalidateUserAuthentication() {
   switch (GetCurrentServiceId()) {
-    case ServiceId::MyAnimeList:
-      myanimelist::InvalidateUserAuthentication();
-      break;
-    case ServiceId::Kitsu:
-      kitsu::InvalidateUserAuthentication();
-      break;
     case ServiceId::AniList:
       anilist::InvalidateUserAuthentication();
       break;
@@ -290,11 +217,6 @@ void InvalidateUserAuthentication() {
 
 bool IsUserAccountAvailable() {
   switch (GetCurrentServiceId()) {
-    case ServiceId::MyAnimeList:
-      return !taiga::settings.GetSyncServiceMalUsername().empty();
-    case ServiceId::Kitsu:
-      return !taiga::settings.GetSyncServiceKitsuEmail().empty() ||
-             !taiga::settings.GetSyncServiceKitsuUsername().empty();
     case ServiceId::AniList:
       return !taiga::settings.GetSyncServiceAniListUsername().empty();
   }
@@ -304,10 +226,6 @@ bool IsUserAccountAvailable() {
 
 bool IsUserAuthenticationAvailable() {
   switch (GetCurrentServiceId()) {
-    case ServiceId::MyAnimeList:
-      return !taiga::settings.GetSyncServiceMalRefreshToken().empty();
-    case ServiceId::Kitsu:
-      return !taiga::settings.GetSyncServiceKitsuPassword().empty();
     case ServiceId::AniList:
       return !taiga::settings.GetSyncServiceAniListToken().empty();
   }

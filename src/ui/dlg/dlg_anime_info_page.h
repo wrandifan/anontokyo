@@ -18,7 +18,11 @@
 
 #pragma once
 
+#include <vector>
+
 #include <windows/win/dialog.h>
+
+#include "organize/local_files.h"
 
 namespace ui {
 
@@ -26,6 +30,7 @@ enum class AnimePageType {
   None,
   SeriesInfo,
   MyInfo,
+  LocalInfo,
   NotRecognized,
 };
 
@@ -62,13 +67,35 @@ public:
   bool Save();
 
   void Refresh(int anime_id);
-  void RefreshFansubPreference();
+  void RefreshCustomLists();
 
 private:
   bool IsAdvancedScoreInput() const;
 
   bool start_date_changed_;
   bool finish_date_changed_;
+  std::vector<std::wstring> custom_lists_;  // edited, applied on Save()
+  bool custom_lists_changed_ = false;
+};
+
+class PageLocalInfo : public PageBaseInfo {
+public:
+  BOOL OnCommand(WPARAM wParam, LPARAM lParam);
+  LRESULT OnNotify(int idCtrl, LPNMHDR pnmh);
+  bool Save();
+
+  void Refresh(int anime_id);
+  void RefreshFansubPreference();
+  void RefreshSubtitleGroups();
+  void EnsureFiles();  // scans the folder the first time the page is shown
+
+private:
+  void RefreshFiles();
+  void FillFileList(const std::vector<organize::LocalFile>& files);
+
+  std::vector<organize::LocalFile> files_;
+  bool columns_added_ = false;
+  bool files_dirty_ = true;
 };
 
 }  // namespace ui

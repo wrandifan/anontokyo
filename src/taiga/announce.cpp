@@ -27,8 +27,6 @@
 #include "media/anime_db.h"
 #include "media/anime_util.h"
 #include "sync/anilist_util.h"
-#include "sync/kitsu_util.h"
-#include "sync/myanimelist_util.h"
 #include "sync/service.h"
 #include "taiga/script.h"
 #include "taiga/settings.h"
@@ -99,12 +97,6 @@ void Announcer::Do(int modes, anime::Episode* episode, bool force) {
       std::wstring button_url;
       if (anime_item) {
         switch (sync::GetCurrentServiceId()) {
-          case sync::ServiceId::MyAnimeList:
-            button_url = sync::myanimelist::GetAnimePage(*anime_item);
-            break;
-          case sync::ServiceId::Kitsu:
-            button_url = sync::kitsu::GetAnimePage(*anime_item);
-            break;
           case sync::ServiceId::AniList:
             button_url = sync::anilist::GetAnimePage(*anime_item);
             break;

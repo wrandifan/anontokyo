@@ -1,5 +1,10 @@
 # Taiga
 
+> **anontokyo** is a fork of Taiga 1.4.1 that adds library organizing, Japanese subtitles (via the bundled
+> [Hato](https://github.com/SonicSandbox/hato)) and an airing schedule. See [ANONTOKYO.md](ANONTOKYO.md).
+> Not affiliated with the Taiga project.
+
+
 [![](https://img.shields.io/github/license/erengy/taiga)](https://github.com/erengy/taiga/blob/master/LICENSE)
 [![](https://img.shields.io/github/v/release/erengy/taiga)](https://taiga.moe/download.php)
 [![](https://img.shields.io/discord/423475967051169813?logo=discord)](https://discord.gg/yeGNktZ)

@@ -27,8 +27,8 @@
 // Relative path to avoid RC1015 error with version.rc
 #include "../base/preprocessor.h"
 
-#define TAIGA_APP_NAME  L"Taiga"
-#define TAIGA_APP_MUTEX L"Taiga-33d5a63c-de90-432f-9a8b-f6f733dab258"
+#define TAIGA_APP_NAME  L"anontokyo"
+#define TAIGA_APP_MUTEX L"anontokyo-5b1f3c7e-4a52-4d0e-9e0a-7a6f6d6f7002"
 
 #define TAIGA_VERSION_MAJOR 1
 #define TAIGA_VERSION_MINOR 4

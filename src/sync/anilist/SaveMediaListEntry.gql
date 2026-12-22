@@ -6,6 +6,7 @@ mutation (
     $progress: Int,
     $repeat: Int,
     $notes: String,
+    $customLists: [String],
     $startedAt: FuzzyDateInput,
     $completedAt: FuzzyDateInput) {
   SaveMediaListEntry (
@@ -16,6 +17,7 @@ mutation (
       progress: $progress,
       repeat: $repeat,
       notes: $notes,
+      customLists: $customLists,
       startedAt: $startedAt,
       completedAt: $completedAt) {
     {mediaListFields}

@@ -28,8 +28,6 @@
 #include "media/anime_util.h"
 #include "sync/anilist_ratings.h"
 #include "sync/anilist_util.h"
-#include "sync/kitsu_util.h"
-#include "sync/myanimelist_util.h"
 #include "sync/service.h"
 #include "taiga/settings.h"
 
@@ -48,11 +46,6 @@ std::wstring TranslateMyScore(const int value,
   switch (sync::GetCurrentServiceId()) {
     default:
       return ToWstr(value);
-    case sync::ServiceId::MyAnimeList:
-      return sync::myanimelist::TranslateMyRating(value, false);
-    case sync::ServiceId::Kitsu:
-      return sync::kitsu::TranslateMyRating(
-          value, sync::kitsu::GetRatingSystem());
     case sync::ServiceId::AniList:
       return sync::anilist::TranslateMyRating(
           value, sync::anilist::GetRatingSystem());
@@ -63,11 +56,6 @@ std::wstring TranslateMyScoreFull(const int value) {
   switch (sync::GetCurrentServiceId()) {
     default:
       return ToWstr(value);
-    case sync::ServiceId::MyAnimeList:
-      return sync::myanimelist::TranslateMyRating(value, true);
-    case sync::ServiceId::Kitsu:
-      return sync::kitsu::TranslateMyRating(
-          value, sync::kitsu::GetRatingSystem());
     case sync::ServiceId::AniList:
       return sync::anilist::TranslateMyRating(
           value, sync::anilist::GetRatingSystem());

@@ -1,4 +1,4 @@
-/*
+﻿/*
 ** Taiga
 ** Copyright (C) 2010-2021, Eren Okka
 **
@@ -27,7 +27,6 @@
 #include "media/anime_season_db.h"
 #include "media/library/queue.h"
 #include "ui/resource.h"
-#include "sync/myanimelist_util.h"
 #include "sync/service.h"
 #include "sync/sync.h"
 #include "taiga/announce.h"
@@ -49,6 +48,8 @@
 #include "ui/dlg/dlg_anime_info.h"
 #include "ui/dlg/dlg_anime_list.h"
 #include "ui/dlg/dlg_history.h"
+#include "ui/dlg/dlg_review.h"
+#include "ui/dlg/dlg_schedule.h"
 #include "ui/dlg/dlg_main.h"
 #include "ui/dlg/dlg_search.h"
 #include "ui/dlg/dlg_season.h"
@@ -69,7 +70,7 @@ MainDialog::MainDialog() {
   navigation.parent = this;
   search_bar.parent = this;
 
-  RegisterDlgClass(L"TaigaMainW");
+  RegisterDlgClass(L"AnontokyoMainW");
 }
 
 BOOL MainDialog::OnInitDialog() {
@@ -191,9 +192,11 @@ void MainDialog::CreateDialogControls() {
   treeview.hti.push_back(treeview.InsertItem(L"Anime List", ui::kIcon16_DocumentA, kSidebarItemAnimeList, nullptr));
   treeview.hti.push_back(treeview.InsertItem(L"History", ui::kIcon16_Clock, kSidebarItemHistory, nullptr));
   treeview.hti.push_back(treeview.InsertItem(L"Statistics", ui::kIcon16_Chart, kSidebarItemStats, nullptr));
+  treeview.hti.push_back(treeview.InsertItem(L"Review", ui::kIcon16_Details, kSidebarItemReview, nullptr));
   treeview.hti.push_back(treeview.InsertItem(nullptr, -1, kSidebarItemSeparator2, nullptr));
   treeview.hti.push_back(treeview.InsertItem(L"Search", ui::kIcon16_Search, kSidebarItemSearch, nullptr));
   treeview.hti.push_back(treeview.InsertItem(L"Seasons", ui::kIcon16_Calendar, kSidebarItemSeasons, nullptr));
+  treeview.hti.push_back(treeview.InsertItem(L"Schedule", ui::kIcon16_Clock, kSidebarItemSchedule, nullptr));
   treeview.hti.push_back(treeview.InsertItem(L"Torrents", ui::kIcon16_Feed, kSidebarItemFeeds, nullptr));
   if (library::queue.GetItemCount() > 0) {
     treeview.RefreshHistoryCounter();
@@ -302,6 +305,19 @@ INT_PTR MainDialog::DialogProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lPara
     // Monitor anime folders
     case WM_MONITORCALLBACK: {
       track::monitor.Callback(*reinterpret_cast<DirectoryChangeEntry*>(lParam));
+      return TRUE;
+    }
+
+    // Background library listing finished
+    case WM_TAIGA_QUICKSCAN: {
+      OnQuickScanListed(reinterpret_cast<void*>(lParam));
+      return TRUE;
+    }
+
+    // Run a function on the UI thread (posted by background workers)
+    case WM_TAIGA_RUNONUI: {
+      std::unique_ptr<std::function<void()>> function(reinterpret_cast<std::function<void()>*>(lParam));
+      if (function && *function) (*function)();
       return TRUE;
     }
 
@@ -542,6 +558,12 @@ BOOL MainDialog::PreTranslateMessage(MSG* pMsg) {
             pMsg->message, pMsg->wParam, pMsg->lParam);
         case kSidebarItemHistory:
           return DlgHistory.SendMessage(
+            pMsg->message, pMsg->wParam, pMsg->lParam);
+        case kSidebarItemSchedule:
+          return DlgSchedule.SendMessage(
+            pMsg->message, pMsg->wParam, pMsg->lParam);
+        case kSidebarItemReview:
+          return DlgReview.SendMessage(
             pMsg->message, pMsg->wParam, pMsg->lParam);
         case kSidebarItemStats:
           return DlgStats.SendMessage(
@@ -809,6 +831,8 @@ void MainDialog::UpdateControlPositions(const SIZE* size) {
   // Resize content
   DlgAnimeList.SetPosition(nullptr, rect_content_);
   DlgHistory.SetPosition(nullptr, rect_content_);
+  DlgReview.SetPosition(nullptr, rect_content_);
+  DlgSchedule.SetPosition(nullptr, rect_content_);
   DlgNowPlaying.SetPosition(nullptr, rect_content_);
   DlgSearch.SetPosition(nullptr, rect_content_);
   DlgSeason.SetPosition(nullptr, rect_content_);
@@ -930,6 +954,8 @@ void MainDialog::Navigation::SetCurrentPage(int page, bool add_to_history) {
     DISPLAY_PAGE(kSidebarItemAnimeList, DlgAnimeList, IDD_ANIME_LIST);
     DISPLAY_PAGE(kSidebarItemHistory, DlgHistory, IDD_HISTORY);
     DISPLAY_PAGE(kSidebarItemStats, DlgStats, IDD_STATS);
+    DISPLAY_PAGE(kSidebarItemReview, DlgReview, IDD_REVIEW);
+    DISPLAY_PAGE(kSidebarItemSchedule, DlgSchedule, IDD_SCHEDULE);
     DISPLAY_PAGE(kSidebarItemSearch, DlgSearch, IDD_SEARCH);
     DISPLAY_PAGE(kSidebarItemSeasons, DlgSeason, IDD_SEASON);
     DISPLAY_PAGE(kSidebarItemFeeds, DlgTorrent, IDD_TORRENT);
@@ -940,6 +966,8 @@ void MainDialog::Navigation::SetCurrentPage(int page, bool add_to_history) {
   if (current_page_ != kSidebarItemAnimeList) DlgAnimeList.Hide();
   if (current_page_ != kSidebarItemHistory) DlgHistory.Hide();
   if (current_page_ != kSidebarItemStats) DlgStats.Hide();
+  if (current_page_ != kSidebarItemReview) DlgReview.Hide();
+  if (current_page_ != kSidebarItemSchedule) DlgSchedule.Hide();
   if (current_page_ != kSidebarItemSearch) DlgSearch.Hide();
   if (current_page_ != kSidebarItemSeasons) DlgSeason.Hide();
   if (current_page_ != kSidebarItemFeeds) DlgTorrent.Hide();
@@ -986,6 +1014,8 @@ void MainDialog::Navigation::RefreshSearchText(int previous_page) {
     case kSidebarItemNowPlaying:
     case kSidebarItemHistory:
     case kSidebarItemStats:
+    case kSidebarItemReview:
+    case kSidebarItemSchedule:
     case kSidebarItemSearch:
       parent->search_bar.mode = SearchMode::Service;
       cue_text = L"Search " + sync::GetCurrentServiceName() + L" for anime";

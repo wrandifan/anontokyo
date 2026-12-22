@@ -278,6 +278,21 @@ int OnLibraryEntriesEditEpisode(const std::vector<int> ids) {
   return -1;
 }
 
+bool OnNewCustomList(std::wstring& name) {
+  InputDialog dlg;
+  dlg.title = L"New Custom List";
+  dlg.info = L"Enter a name for the new custom list:";
+  dlg.Show(DlgMain.GetWindowHandle());
+
+  if (dlg.result == IDOK) {
+    name = dlg.text;
+    Trim(name);
+    return !name.empty();
+  }
+
+  return false;
+}
+
 bool OnLibraryEntriesEditNotes(const std::vector<int> ids, std::wstring& notes) {
   std::wstring value;
   for (const auto& id : ids) {
@@ -807,25 +822,9 @@ void OnMircDdeConnectionSuccess(const std::vector<std::wstring>& channels,
 
 ////////////////////////////////////////////////////////////////////////////////
 
-void OnMalRequestAccessTokenSuccess() {
-  win::TaskDialog dlg(TAIGA_APP_NAME, TD_ICON_INFORMATION);
-  dlg.SetMainInstruction(L"MyAnimeList authorization succeeded.");
-  dlg.AddButton(L"OK", IDOK);
-  dlg.Show(DlgSettings.GetWindowHandle());
-}
-
-void OnMalRequestAccessTokenError(const std::wstring& description) {
-  win::TaskDialog dlg(TAIGA_APP_NAME, TD_ICON_ERROR);
-  dlg.SetMainInstruction(L"MyAnimeList authorization failed.");
-  dlg.SetContent(description.c_str());
-  dlg.AddButton(L"OK", IDOK);
-  dlg.Show(DlgSettings.GetWindowHandle());
-}
-
 ////////////////////////////////////////////////////////////////////////////////
 
 void OnLogin() {
-  // Can be empty for users logging in for the first time with Kitsu
   const auto display_name = taiga::GetCurrentUserDisplayName();
   if (!display_name.empty())
     ChangeStatusText(L"Logged in as " + display_name);

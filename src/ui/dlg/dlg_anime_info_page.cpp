@@ -1,4 +1,4 @@
-/*
+﻿/*
 ** Taiga
 ** Copyright (C) 2010-2021, Eren Okka
 **
@@ -16,17 +16,19 @@
 ** along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+#include <algorithm>
+
 #include <windows/win/common_dialogs.h>
 
+#include "base/file.h"
 #include "base/format.h"
 #include "base/string.h"
 #include "media/anime_db.h"
 #include "media/anime_util.h"
 #include "media/library/queue.h"
+#include "organize/local_files.h"
 #include "sync/anilist_ratings.h"
 #include "sync/anilist_util.h"
-#include "sync/kitsu_util.h"
-#include "sync/myanimelist_util.h"
 #include "sync/sync.h"
 #include "taiga/resource.h"
 #include "taiga/settings.h"
@@ -34,6 +36,10 @@
 #include "track/recognition.h"
 #include "ui/dlg/dlg_anime_info.h"
 #include "ui/dlg/dlg_anime_info_page.h"
+#include <sstream>
+#include "ui/command.h"
+#include "ui/embed_subs.h"
+#include "ui/hato.h"
 #include "ui/dlg/dlg_input.h"
 #include "ui/dlg/dlg_settings.h"
 #include "ui/dlg/dlg_settings_page.h"
@@ -43,6 +49,117 @@
 #include "ui/ui.h"
 
 namespace ui {
+
+namespace {
+
+// A drop-down with check boxes: lets several items be ticked before closing.
+struct CheckPopup {
+  std::vector<std::wstring> names;
+  std::vector<bool> checked;
+  HWND list = nullptr;
+  bool done = false;
+};
+
+LRESULT CALLBACK CheckPopupProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  auto* popup = reinterpret_cast<CheckPopup*>(::GetWindowLongPtr(hwnd, GWLP_USERDATA));
+  switch (msg) {
+    case WM_NCCREATE:
+      ::SetWindowLongPtr(hwnd, GWLP_USERDATA,
+                         reinterpret_cast<LONG_PTR>(
+                             reinterpret_cast<CREATESTRUCT*>(lp)->lpCreateParams));
+      break;
+    case WM_ACTIVATE:
+      if (popup && LOWORD(wp) == WA_INACTIVE)
+        popup->done = true;
+      return 0;
+    case WM_NOTIFY: {
+      const auto* header = reinterpret_cast<NMHDR*>(lp);
+      if (!popup || header->hwndFrom != popup->list)
+        break;
+      if (header->code == NM_CLICK) {
+        // Clicking anywhere on a row toggles it (the control handles the box)
+        const auto* activate = reinterpret_cast<NMITEMACTIVATE*>(lp);
+        LVHITTESTINFO ht = {};
+        ht.pt = activate->ptAction;
+        const int index = ListView_HitTest(popup->list, &ht);
+        if (index >= 0 && !(ht.flags & LVHT_ONITEMSTATEICON))
+          ListView_SetCheckState(popup->list, index, !ListView_GetCheckState(popup->list, index));
+      } else if (header->code == LVN_KEYDOWN) {
+        const auto* key = reinterpret_cast<NMLVKEYDOWN*>(lp);
+        if (key->wVKey == VK_ESCAPE || key->wVKey == VK_RETURN)
+          popup->done = true;
+      }
+      break;
+    }
+  }
+  return ::DefWindowProc(hwnd, msg, wp, lp);
+}
+
+// Shows the popup below `anchor` (screen coordinates) and runs a local message
+// loop until it loses focus. Returns the check states through popup.checked.
+void ShowCheckPopup(HWND owner, const RECT& anchor, CheckPopup& popup) {
+  static const wchar_t kClassName[] = L"AnontokyoCheckPopup";
+  static bool registered = false;
+  if (!registered) {
+    WNDCLASSEX wc = {sizeof(wc)};
+    wc.lpfnWndProc = CheckPopupProc;
+    wc.hInstance = ::GetModuleHandle(nullptr);
+    wc.hCursor = ::LoadCursor(nullptr, IDC_ARROW);
+    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+    wc.lpszClassName = kClassName;
+    ::RegisterClassEx(&wc);
+    registered = true;
+  }
+
+  const int row_height = 20;
+  const int rows = std::min<int>(static_cast<int>(popup.names.size()), 8);
+  const int width = anchor.right - anchor.left;
+  const int height = rows * row_height + 4;
+
+  HWND hwnd = ::CreateWindowEx(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, kClassName, L"",
+                               WS_POPUP | WS_BORDER, anchor.left, anchor.bottom,
+                               width, height, owner, nullptr,
+                               ::GetModuleHandle(nullptr), &popup);
+  if (!hwnd)
+    return;
+
+  RECT client;
+  ::GetClientRect(hwnd, &client);
+  popup.list = ::CreateWindowEx(0, WC_LISTVIEW, L"",
+                                WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_NOCOLUMNHEADER |
+                                    LVS_SINGLESEL | LVS_SHOWSELALWAYS,
+                                0, 0, client.right, client.bottom, hwnd, nullptr,
+                                ::GetModuleHandle(nullptr), nullptr);
+  ListView_SetExtendedListViewStyle(popup.list, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT |
+                                                    LVS_EX_DOUBLEBUFFER);
+  LVCOLUMN column = {LVCF_WIDTH};
+  column.cx = client.right - ::GetSystemMetrics(SM_CXVSCROLL);
+  ListView_InsertColumn(popup.list, 0, &column);
+  for (size_t i = 0; i < popup.names.size(); ++i) {
+    LVITEM item = {LVIF_TEXT};
+    item.iItem = static_cast<int>(i);
+    item.pszText = const_cast<wchar_t*>(popup.names[i].c_str());
+    ListView_InsertItem(popup.list, &item);
+    ListView_SetCheckState(popup.list, static_cast<int>(i), popup.checked[i]);
+  }
+
+  ::ShowWindow(hwnd, SW_SHOW);
+  ::SetForegroundWindow(hwnd);
+  ::SetFocus(popup.list);
+
+  MSG message;
+  while (!popup.done && ::GetMessage(&message, nullptr, 0, 0) > 0) {
+    ::TranslateMessage(&message);
+    ::DispatchMessage(&message);
+  }
+
+  for (size_t i = 0; i < popup.names.size(); ++i)
+    popup.checked[i] = ListView_GetCheckState(popup.list, static_cast<int>(i)) != 0;
+
+  ::DestroyWindow(hwnd);
+}
+
+}  // namespace
 
 PageBaseInfo::PageBaseInfo()
     : anime_id_(anime::ID_UNKNOWN), parent(nullptr) {
@@ -191,13 +308,6 @@ void PageSeriesInfo::Refresh(int anime_id, bool connect) {
     text = L"-";
   SetDlgItemText(IDC_EDIT_ANIME_ALT, text.c_str());
 
-  // Set information
-  switch (sync::GetCurrentServiceId()) {
-    case sync::ServiceId::Kitsu:
-      SetDlgItemText(IDC_STATIC_ANIME_DETAILS_NAMES,
-          L"Type:\nEpisodes:\nStatus:\nSeason:\nCategories:\nProducers:\nScore:");
-      break;
-  }
   auto genres = anime_item->GetGenres();
   const auto tags = anime_item->GetTags();
   genres.insert(genres.end(), tags.begin(), tags.end());
@@ -231,21 +341,35 @@ BOOL PageMyInfo::OnCommand(WPARAM wParam, LPARAM lParam) {
     return FALSE;
 
   switch (LOWORD(wParam)) {
-    // Browse anime folder
-    case IDC_BUTTON_BROWSE: {
-      std::wstring default_path, path;
-      const auto library_folders = taiga::settings.GetLibraryFolders();
-      if (!anime_item->GetFolder().empty()) {
-        default_path = anime_item->GetFolder();
-      } else if (!library_folders.empty()) {
-        default_path = library_folders.front();
+    // Choose custom lists (several can be ticked)
+    case IDC_BUTTON_CUSTOMLISTS: {
+      CheckPopup popup;
+      popup.names = anime::db.custom_lists;
+      for (const auto& name : custom_lists_) {
+        if (std::find(popup.names.begin(), popup.names.end(), name) == popup.names.end())
+          popup.names.push_back(name);  // keep lists that are no longer known
       }
-      if (win::BrowseForFolder(parent->GetWindowHandle(), L"Select Anime Folder",
-                               default_path, path)) {
-        SetDlgItemText(IDC_EDIT_ANIME_FOLDER, path.c_str());
+      for (const auto& name : popup.names) {
+        popup.checked.push_back(std::find(custom_lists_.begin(), custom_lists_.end(), name) !=
+                                custom_lists_.end());
+      }
+      RECT anchor;
+      ::GetWindowRect(GetDlgItem(IDC_BUTTON_CUSTOMLISTS), &anchor);
+      ShowCheckPopup(GetWindowHandle(), anchor, popup);
+
+      std::vector<std::wstring> result;
+      for (size_t i = 0; i < popup.names.size(); ++i) {
+        if (popup.checked[i])
+          result.push_back(popup.names[i]);
+      }
+      if (result != custom_lists_) {
+        custom_lists_ = std::move(result);
+        custom_lists_changed_ = true;
+        RefreshCustomLists();
       }
       return TRUE;
     }
+
 
     // User changed rewatching checkbox
     case IDC_CHECK_ANIME_REWATCH:
@@ -256,7 +380,6 @@ BOOL PageMyInfo::OnCommand(WPARAM wParam, LPARAM lParam) {
         spin.GetPos32(episode_value);
         if (IsDlgButtonChecked(IDC_CHECK_ANIME_REWATCH)) {
           switch (sync::GetCurrentServiceId()) {
-            case sync::ServiceId::Kitsu:
             case sync::ServiceId::AniList:
               combobox.SetCurSel(static_cast<int>(anime::MyStatus::Watching) - 1);
               break;
@@ -266,7 +389,6 @@ BOOL PageMyInfo::OnCommand(WPARAM wParam, LPARAM lParam) {
             spin.SetPos32(0);
         } else {
           switch (sync::GetCurrentServiceId()) {
-            case sync::ServiceId::Kitsu:
             case sync::ServiceId::AniList:
               combobox.SetCurSel(static_cast<int>(anime_item->GetMyStatus()) - 1);
               break;
@@ -329,31 +451,6 @@ LRESULT PageMyInfo::OnNotify(int idCtrl, LPNMHDR pnmh) {
       }
       break;
 
-    case IDC_LINK_ANIME_FANSUB:
-      switch (pnmh->code) {
-        case NM_CLICK:
-        case NM_RETURN: {
-          // Set/change fansub group preference
-          std::vector<std::wstring> groups;
-          track::feed_filter_manager.GetFansubFilter(anime_id_, groups);
-          if (groups.size() > 1) {
-            ShowDlgSettings(kSettingsSectionTorrents, kSettingsPageTorrentsFilters);
-            RefreshFansubPreference();
-          } else {
-            std::wstring text = Join(groups, L", ");
-            InputDialog dlg;
-            dlg.title = anime::GetPreferredTitle(*anime_item);
-            dlg.info = L"Please enter your fansub group preference for this title:";
-            dlg.text = text;
-            dlg.Show(parent->GetWindowHandle());
-            if (dlg.result == IDOK && dlg.text != text)
-              if (track::feed_filter_manager.SetFansubFilter(anime_id_, dlg.text, L""))
-                RefreshFansubPreference();
-          }
-          return TRUE;
-        }
-      }
-      break;
   }
 
   return 0;
@@ -403,16 +500,6 @@ void PageMyInfo::Refresh(int anime_id) {
     std::wstring current_rating;
     int selected_item = -1;
     switch (sync::GetCurrentServiceId()) {
-      case sync::ServiceId::MyAnimeList:
-        ratings = sync::myanimelist::GetMyRatings();
-        current_rating = sync::myanimelist::TranslateMyRating(anime_item->GetMyScore(), true);
-        break;
-      case sync::ServiceId::Kitsu: {
-        const auto rating_system = sync::kitsu::GetRatingSystem();
-        ratings = sync::kitsu::GetMyRatings(rating_system);
-        current_rating = sync::kitsu::TranslateMyRating(anime_item->GetMyScore(), rating_system);
-        break;
-      }
       case sync::ServiceId::AniList: {
         const auto rating_system = sync::anilist::GetRatingSystem();
         ratings = sync::anilist::GetMyRatings(rating_system);
@@ -483,41 +570,20 @@ void PageMyInfo::Refresh(int anime_id) {
     SendDlgItemMessage(IDC_DATETIME_FINISH, DTM_SETSYSTEMTIME, GDT_NONE, 0);
   }
 
-  // Alternative titles
-  edit.SetWindowHandle(GetDlgItem(IDC_EDIT_ANIME_ALT));
-  edit.SetCueBannerText(L"Enter alternative titles here, separated by a semicolon (e.g. Title 1; Title 2)");
-  edit.SetText(Join(anime_item->GetUserSynonyms(), L"; "));
-  edit.SetWindowHandle(nullptr);
-  CheckDlgButton(IDC_CHECK_ANIME_ALT, anime_item->GetUseAlternative());
-
-  // Folder
-  edit.SetWindowHandle(GetDlgItem(IDC_EDIT_ANIME_FOLDER));
-  edit.SetText(anime_item->GetFolder());
-  edit.SetWindowHandle(nullptr);
-
-  // Fansub group
-  RefreshFansubPreference();
+  // Custom lists
+  custom_lists_ = anime_item->GetMyCustomLists();
+  custom_lists_changed_ = false;
+  RefreshCustomLists();
 }
 
-void PageMyInfo::RefreshFansubPreference() {
-  if (!anime::IsValidId(anime_id_))
-    return;
-
-  std::wstring text;
-  std::vector<std::wstring> groups;
-
-  if (track::feed_filter_manager.GetFansubFilter(anime_id_, groups)) {
-    for (const auto& group : groups) {
-      if (!text.empty())
-        text += L" or ";
-      text += L"\"" + group + L"\"";
-    }
-  } else {
-    text = L"None";
-  }
-
-  text = L"Fansub group preference: " + text + L" <a href=\"#\">(Change)</a>";
-  SetDlgItemText(IDC_LINK_ANIME_FANSUB, text.c_str());
+void PageMyInfo::RefreshCustomLists() {
+  std::wstring text = Join(custom_lists_, L", ");
+  if (text.empty())
+    text = anime::db.custom_lists.empty() ? L"(no custom lists on your AniList)" : L"None";
+  text += L"   \u25BE";  // drop-down arrow
+  SetDlgItemText(IDC_BUTTON_CUSTOMLISTS, text.c_str());
+  ::EnableWindow(GetDlgItem(IDC_BUTTON_CUSTOMLISTS),
+                 !anime::db.custom_lists.empty() || !custom_lists_.empty());
 }
 
 bool PageMyInfo::Save() {
@@ -594,6 +660,310 @@ bool PageMyInfo::Save() {
     }
   }
 
+  // Custom lists
+  if (custom_lists_changed_)
+    queue_item.custom_lists = custom_lists_;
+
+  // Save settings
+  taiga::settings.Save();
+
+  // Add item to queue
+  library::queue.Add(queue_item);
+  return true;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+void PageLocalInfo::FillFileList(const std::vector<organize::LocalFile>& files) {
+  HWND list = GetDlgItem(IDC_LIST_LOCAL_FILES);
+  ListView_DeleteAllItems(list);
+  for (size_t i = 0; i < files.size(); ++i) {
+    const auto& file = files[i];
+    const auto set = [&](int column, const std::wstring& text) {
+      ListView_SetItemText(list, static_cast<int>(i), column, const_cast<wchar_t*>(text.c_str()));
+    };
+    LVITEM item = {LVIF_TEXT};
+    item.iItem = static_cast<int>(i);
+    item.pszText = const_cast<wchar_t*>(file.episode.c_str());
+    ListView_InsertItem(list, &item);
+    set(1, file.group);
+    set(2, file.resolution);
+    set(3, file.video);
+    set(4, file.audio);
+    std::wstring subtitles = file.embedded_subtitles;
+    if (!file.subtitles.empty()) {
+      if (!subtitles.empty())
+        subtitles += L" | ";
+      subtitles += L"file: " + Join(file.subtitles, L", ");
+    }
+    set(5, subtitles.empty() ? std::wstring(L"-") : subtitles);
+    set(6, ToSizeString(file.size));
+  }
+}
+
+void PageLocalInfo::RefreshFiles() {
+  const auto anime_item = anime::db.Find(anime_id_);
+  const std::wstring folder = GetDlgItemText(IDC_EDIT_ANIME_FOLDER);
+
+  std::vector<organize::LocalFile> files;
+  if (anime_item && !folder.empty() && FolderExists(folder))
+    files = organize::ScanLocalFiles(folder);
+
+  HWND list = GetDlgItem(IDC_LIST_LOCAL_FILES);
+  if (!columns_added_) {
+    ListView_SetExtendedListViewStyle(list, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
+    const struct {
+      const wchar_t* text;
+      int width;
+    } columns[] = {{L"Ep", 35}, {L"Group", 80}, {L"Res", 45}, {L"Video", 80},
+                   {L"Audio", 90}, {L"Subtitles", 130}, {L"Size", 65}};
+    int index = 0;
+    for (const auto& c : columns) {
+      LVCOLUMN column = {LVCF_TEXT | LVCF_WIDTH};
+      column.pszText = const_cast<wchar_t*>(c.text);
+      column.cx = ScaleX(c.width);
+      ListView_InsertColumn(list, index++, &column);
+    }
+    columns_added_ = true;
+  }
+  files_ = files;
+  FillFileList(files);
+
+  const bool has_files = !files.empty();
+  ::ShowWindow(GetDlgItem(IDC_BUTTON_LOCAL_FETCH), has_files ? SW_SHOW : SW_HIDE);
+  ::ShowWindow(GetDlgItem(IDC_BUTTON_LOCAL_EMBED), has_files ? SW_SHOW : SW_HIDE);
+  ::ShowWindow(list, has_files ? SW_SHOW : SW_HIDE);
+  ::ShowWindow(GetDlgItem(IDC_STATIC_LOCAL_NONE), has_files ? SW_HIDE : SW_SHOW);
+  ::ShowWindow(GetDlgItem(IDC_BUTTON_MATCH_FOLDER), has_files ? SW_HIDE : SW_SHOW);
+  ::ShowWindow(GetDlgItem(IDC_BUTTON_LOCAL_TORRENTS), has_files ? SW_HIDE : SW_SHOW);
+  if (!has_files) {
+    const wchar_t* message =
+        folder.empty() ? L"No local files: this anime is not linked to a folder."
+        : FolderExists(folder) ? L"No video files found in the linked folder."
+                               : L"The linked folder is not available (offline drive?).";
+    SetDlgItemText(IDC_STATIC_LOCAL_NONE, message);
+    ::RedrawWindow(GetDlgItem(IDC_BUTTON_MATCH_FOLDER), nullptr, nullptr,
+                   RDW_INVALIDATE | RDW_UPDATENOW | RDW_ERASE | RDW_FRAME);
+  }
+}
+
+BOOL PageLocalInfo::OnCommand(WPARAM wParam, LPARAM lParam) {
+  auto anime_item = anime::db.Find(anime_id_);
+
+  if (!anime_item)
+    return FALSE;
+
+  switch (LOWORD(wParam)) {
+    // Browse anime folder
+    case IDC_BUTTON_BROWSE: {
+      std::wstring default_path, path;
+      const auto library_folders = taiga::settings.GetLibraryFolders();
+      if (!anime_item->GetFolder().empty()) {
+        default_path = anime_item->GetFolder();
+      } else if (!library_folders.empty()) {
+        default_path = library_folders.front();
+      }
+      if (win::BrowseForFolder(parent->GetWindowHandle(), L"Select Anime Folder",
+                               default_path, path)) {
+        SetDlgItemText(IDC_EDIT_ANIME_FOLDER, path.c_str());
+      }
+      return TRUE;
+    }
+
+    // Nothing downloaded yet: search the torrent source for this title (the same
+    // as Search > Custom RSS feed in the list's right-click menu), in the Torrents tab
+    case IDC_BUTTON_LOCAL_TORRENTS: {
+      ExecuteCommand(L"SearchTorrents()", 0, static_cast<LPARAM>(anime_id_));
+      ::PostMessage(parent->GetWindowHandle(), WM_CLOSE, 0, 0);  // get the info window out of the way
+      return TRUE;
+    }
+
+    // Open the linked folder in Explorer
+    case IDC_BUTTON_LOCAL_OPEN: {
+      const std::wstring folder = GetDlgItemText(IDC_EDIT_ANIME_FOLDER);
+      if (folder.empty() || !FolderExists(folder)) {
+        ::MessageBox(parent->GetWindowHandle(), L"This anime has no folder, or the folder is not available.",
+                     L"Open folder", MB_OK | MB_ICONINFORMATION);
+      } else {
+        ::ShellExecuteW(nullptr, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+      }
+      return TRUE;
+    }
+
+    // Fetch Japanese subtitles (Hato) for the files that have none
+    case IDC_BUTTON_LOCAL_FETCH: {
+      std::vector<std::wstring> videos;
+      for (const auto& file : files_)
+        if (!organize::HasJapaneseSubtitles(file))
+          videos.push_back(file.path);
+      if (videos.empty()) {
+        ::MessageBox(parent->GetWindowHandle(), L"Every file here already has Japanese subtitles.",
+                     L"Japanese subtitles", MB_OK | MB_ICONINFORMATION);
+        return TRUE;
+      }
+      ui::FetchJapaneseSubtitles(videos, [this]() { files_dirty_ = true; RefreshFiles(); },
+                                 ui::GetSubtitleGroups(anime_id_));
+      return TRUE;
+    }
+
+    // Put the external .ja subtitle files into the .mkv videos
+    case IDC_BUTTON_LOCAL_EMBED: {
+      ui::EmbedSubtitles(files_, [this]() { files_dirty_ = true; RefreshFiles(); });
+      return TRUE;
+    }
+
+    // Manually match a folder: pick it, link it, and look at what is inside
+    case IDC_BUTTON_MATCH_FOLDER: {
+      std::wstring default_path, path;
+      const auto library_folders = taiga::settings.GetLibraryFolders();
+      if (!library_folders.empty())
+        default_path = library_folders.front();
+      if (win::BrowseForFolder(parent->GetWindowHandle(), L"Select the folder of this anime",
+                               default_path, path)) {
+        SetDlgItemText(IDC_EDIT_ANIME_FOLDER, path.c_str());
+        RefreshFiles();
+      }
+      return TRUE;
+    }
+  }
+
+  return FALSE;
+}
+
+LRESULT PageLocalInfo::OnNotify(int idCtrl, LPNMHDR pnmh) {
+  auto anime_item = anime::db.Find(anime_id_);
+
+  if (!anime_item)
+    return 0;
+
+  switch (pnmh->idFrom) {
+    case IDC_LINK_ANIME_SUBGROUP:
+      if (pnmh->code == NM_CLICK || pnmh->code == NM_RETURN) {
+        const auto current = Join(ui::GetSubtitleGroups(anime_id_), L", ");
+        InputDialog dlg;
+        dlg.title = anime::GetPreferredTitle(*anime_item);
+        dlg.info = L"Preferred subtitle release groups on jimaku.cc, tried first (separate with commas):";
+        dlg.text = current;
+        dlg.Show(parent->GetWindowHandle());
+        if (dlg.result == IDOK && dlg.text != current) {
+          std::vector<std::wstring> groups;
+          std::wstringstream stream(dlg.text);
+          for (std::wstring part; std::getline(stream, part, L',');) {
+            Trim(part);
+            if (!part.empty()) groups.push_back(part);
+          }
+          ui::SetSubtitleGroups(anime_id_, groups);
+          RefreshSubtitleGroups();
+        }
+        return TRUE;
+      }
+      break;
+
+    case IDC_LINK_ANIME_FANSUB:
+      switch (pnmh->code) {
+        case NM_CLICK:
+        case NM_RETURN: {
+          // Set/change fansub group preference
+          std::vector<std::wstring> groups;
+          track::feed_filter_manager.GetFansubFilter(anime_id_, groups);
+          if (groups.size() > 1) {
+            ShowDlgSettings(kSettingsSectionTorrents, kSettingsPageTorrentsFilters);
+            RefreshFansubPreference();
+          } else {
+            std::wstring text = Join(groups, L", ");
+            InputDialog dlg;
+            dlg.title = anime::GetPreferredTitle(*anime_item);
+            dlg.info = L"Please enter your fansub group preference for this title:";
+            dlg.text = text;
+            dlg.Show(parent->GetWindowHandle());
+            if (dlg.result == IDOK && dlg.text != text)
+              if (track::feed_filter_manager.SetFansubFilter(anime_id_, dlg.text, L""))
+                RefreshFansubPreference();
+          }
+          return TRUE;
+        }
+      }
+      break;
+  }
+
+  return 0;
+}
+
+void PageLocalInfo::Refresh(int anime_id) {
+  if (!anime::IsValidId(anime_id))
+    return;
+
+  anime_id_ = anime_id;
+  auto anime_item = anime::db.Find(anime_id_);
+
+  if (!anime_item || !anime_item->IsInList())
+    return;
+
+  win::Edit edit;
+  // Alternative titles
+  edit.SetWindowHandle(GetDlgItem(IDC_EDIT_ANIME_ALT));
+  edit.SetCueBannerText(L"Enter alternative titles here, separated by a semicolon (e.g. Title 1; Title 2)");
+  edit.SetText(Join(anime_item->GetUserSynonyms(), L"; "));
+  edit.SetWindowHandle(nullptr);
+  CheckDlgButton(IDC_CHECK_ANIME_ALT, anime_item->GetUseAlternative());
+
+  // Folder
+  edit.SetWindowHandle(GetDlgItem(IDC_EDIT_ANIME_FOLDER));
+  edit.SetText(anime_item->GetFolder());
+  edit.SetWindowHandle(nullptr);
+
+  // Fansub group
+  RefreshFansubPreference();
+  RefreshSubtitleGroups();
+
+  files_dirty_ = true;
+  if (::IsWindowVisible(GetWindowHandle()))
+    EnsureFiles();
+}
+
+void PageLocalInfo::EnsureFiles() {
+  if (files_dirty_) {
+    files_dirty_ = false;
+    RefreshFiles();
+  }
+}
+
+void PageLocalInfo::RefreshFansubPreference() {
+  if (!anime::IsValidId(anime_id_))
+    return;
+
+  std::wstring text;
+  std::vector<std::wstring> groups;
+
+  if (track::feed_filter_manager.GetFansubFilter(anime_id_, groups)) {
+    for (const auto& group : groups) {
+      if (!text.empty())
+        text += L" or ";
+      text += L"\"" + group + L"\"";
+    }
+  } else {
+    text = L"None";
+  }
+
+  text = L"Fansub group preference: " + text + L" <a href=\"#\">(Change)</a>";
+  SetDlgItemText(IDC_LINK_ANIME_FANSUB, text.c_str());
+}
+
+void PageLocalInfo::RefreshSubtitleGroups() {
+  if (!anime::IsValidId(anime_id_))
+    return;
+  const auto groups = ui::GetSubtitleGroups(anime_id_);
+  const std::wstring value = groups.empty() ? std::wstring(L"None") : Join(groups, L", ");
+  SetDlgItemText(IDC_LINK_ANIME_SUBGROUP,
+                 (L"Japanese subtitle group preference: " + value + L" <a href=\"#\">(Change)</a>").c_str());
+}
+
+bool PageLocalInfo::Save() {
+  auto anime_item = anime::db.Find(anime_id_);
+
+  if (!anime_item)
+    return false;
+
   // Alternative titles
   anime_item->SetUserSynonyms(GetDlgItemText(IDC_EDIT_ANIME_ALT));
   anime_item->SetUseAlternative(IsDlgButtonChecked(IDC_CHECK_ANIME_ALT) == TRUE);
@@ -602,11 +972,7 @@ bool PageMyInfo::Save() {
   // Folder
   anime_item->SetFolder(GetDlgItemText(IDC_EDIT_ANIME_FOLDER));
 
-  // Save settings
   taiga::settings.Save();
-
-  // Add item to queue
-  library::queue.Add(queue_item);
   return true;
 }
 

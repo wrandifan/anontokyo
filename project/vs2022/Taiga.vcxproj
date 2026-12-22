@@ -130,6 +130,9 @@
     <OutDir>..\..\bin\$(PlatformTarget)\$(Configuration)\</OutDir>
     <IntDir>..\..\build\$(PlatformTarget)\$(Configuration)\</IntDir>
   </PropertyGroup>
+  <PropertyGroup>
+    <TargetName>anontokyo</TargetName>
+  </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
       <PrecompiledHeader>
@@ -146,7 +149,7 @@
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>comctl32.lib;libcurl_a_debug.lib;Oleacc.lib;psapi.lib;shlwapi.lib;uxtheme.lib;Winmm.lib;Dwmapi.lib;ws2_32.lib;Crypt32.lib;Normaliz.lib;wldap32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>comctl32.lib;libcurl_a_debug.lib;Oleacc.lib;psapi.lib;shlwapi.lib;uxtheme.lib;Winmm.lib;Dwmapi.lib;ws2_32.lib;Crypt32.lib;Normaliz.lib;winhttp.lib;wldap32.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <DelayLoadDLLs>comctl32.dll</DelayLoadDLLs>
       <AdditionalLibraryDirectories>..\..\deps\lib\$(PlatformTarget);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
@@ -170,7 +173,7 @@
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>comctl32.lib;libcurl_a_debug.lib;Oleacc.lib;psapi.lib;shlwapi.lib;uxtheme.lib;Winmm.lib;Dwmapi.lib;ws2_32.lib;Crypt32.lib;Normaliz.lib;wldap32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>comctl32.lib;libcurl_a_debug.lib;Oleacc.lib;psapi.lib;shlwapi.lib;uxtheme.lib;Winmm.lib;Dwmapi.lib;ws2_32.lib;Crypt32.lib;Normaliz.lib;winhttp.lib;wldap32.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <DelayLoadDLLs>comctl32.dll</DelayLoadDLLs>
       <AdditionalLibraryDirectories>..\..\deps\lib\$(PlatformTarget);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
@@ -194,7 +197,7 @@
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>comctl32.lib;libcurl_a_debug.lib;Oleacc.lib;psapi.lib;shlwapi.lib;uxtheme.lib;Winmm.lib;Dwmapi.lib;ws2_32.lib;Crypt32.lib;Normaliz.lib;wldap32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>comctl32.lib;libcurl_a_debug.lib;Oleacc.lib;psapi.lib;shlwapi.lib;uxtheme.lib;Winmm.lib;Dwmapi.lib;ws2_32.lib;Crypt32.lib;Normaliz.lib;winhttp.lib;wldap32.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <DelayLoadDLLs>comctl32.dll</DelayLoadDLLs>
       <AdditionalLibraryDirectories>..\..\deps\lib\$(PlatformTarget);..\..\deps\lib\x64_arm64</AdditionalLibraryDirectories>
     </Link>
@@ -223,7 +226,7 @@
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
-      <AdditionalDependencies>comctl32.lib;libcurl_a.lib;Oleacc.lib;psapi.lib;shlwapi.lib;uxtheme.lib;Winmm.lib;Dwmapi.lib;ws2_32.lib;Crypt32.lib;Normaliz.lib;wldap32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>comctl32.lib;libcurl_a.lib;Oleacc.lib;psapi.lib;shlwapi.lib;uxtheme.lib;Winmm.lib;Dwmapi.lib;ws2_32.lib;Crypt32.lib;Normaliz.lib;winhttp.lib;wldap32.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <DelayLoadDLLs>comctl32.dll</DelayLoadDLLs>
       <UACExecutionLevel>AsInvoker</UACExecutionLevel>
       <AdditionalLibraryDirectories>..\..\deps\lib\$(PlatformTarget);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
@@ -253,7 +256,7 @@
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
-      <AdditionalDependencies>comctl32.lib;libcurl_a.lib;Oleacc.lib;psapi.lib;shlwapi.lib;uxtheme.lib;Winmm.lib;Dwmapi.lib;ws2_32.lib;Crypt32.lib;Normaliz.lib;wldap32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>comctl32.lib;libcurl_a.lib;Oleacc.lib;psapi.lib;shlwapi.lib;uxtheme.lib;Winmm.lib;Dwmapi.lib;ws2_32.lib;Crypt32.lib;Normaliz.lib;winhttp.lib;wldap32.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <DelayLoadDLLs>comctl32.dll</DelayLoadDLLs>
       <UACExecutionLevel>AsInvoker</UACExecutionLevel>
       <AdditionalLibraryDirectories>..\..\deps\lib\$(PlatformTarget);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
@@ -283,7 +286,7 @@
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
-      <AdditionalDependencies>comctl32.lib;libcurl_a.lib;Oleacc.lib;psapi.lib;shlwapi.lib;uxtheme.lib;Winmm.lib;Dwmapi.lib;ws2_32.lib;Crypt32.lib;Normaliz.lib;wldap32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>comctl32.lib;libcurl_a.lib;Oleacc.lib;psapi.lib;shlwapi.lib;uxtheme.lib;Winmm.lib;Dwmapi.lib;ws2_32.lib;Crypt32.lib;Normaliz.lib;winhttp.lib;wldap32.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <DelayLoadDLLs>comctl32.dll</DelayLoadDLLs>
       <UACExecutionLevel>AsInvoker</UACExecutionLevel>
       <AdditionalLibraryDirectories>..\..\deps\lib\$(PlatformTarget);..\..\deps\lib\x64_arm64</AdditionalLibraryDirectories>
@@ -400,6 +403,18 @@
     <ClCompile Include="..\..\src\media\anime_item.cpp" />
     <ClCompile Include="..\..\src\media\anime_season.cpp" />
     <ClCompile Include="..\..\src\media\anime_season_db.cpp" />
+    <ClCompile Include="..\..\src\organize\anilist_catalog.cpp" />
+    <ClCompile Include="..\..\src\organize\catalog.cpp" />
+    <ClCompile Include="..\..\src\organize\local_files.cpp" />
+    <ClCompile Include="..\..\src\organize\matcher.cpp" />
+    <ClCompile Include="..\..\src\organize\mover.cpp" />
+    <ClCompile Include="..\..\src\organize\parse.cpp" />
+    <ClCompile Include="..\..\src\organize\path_map.cpp" />
+    <ClCompile Include="..\..\src\organize\planner.cpp" />
+    <ClCompile Include="..\..\src\organize\planner_fix.cpp" />
+    <ClCompile Include="..\..\src\organize\relations.cpp" />
+    <ClCompile Include="..\..\src\organize\reports.cpp" />
+    <ClCompile Include="..\..\src\organize\text.cpp" />
     <ClCompile Include="..\..\src\media\anime_util.cpp" />
     <ClCompile Include="..\..\src\media\library\export.cpp" />
     <ClCompile Include="..\..\src\media\library\history.cpp" />
@@ -409,10 +424,6 @@
     <ClCompile Include="..\..\src\sync\anilist.cpp" />
     <ClCompile Include="..\..\src\sync\anilist_ratings.cpp" />
     <ClCompile Include="..\..\src\sync\anilist_util.cpp" />
-    <ClCompile Include="..\..\src\sync\kitsu.cpp" />
-    <ClCompile Include="..\..\src\sync\kitsu_util.cpp" />
-    <ClCompile Include="..\..\src\sync\myanimelist.cpp" />
-    <ClCompile Include="..\..\src\sync\myanimelist_util.cpp" />
     <ClCompile Include="..\..\src\sync\service.cpp" />
     <ClCompile Include="..\..\src\sync\sync.cpp" />
     <ClCompile Include="..\..\src\taiga\announce.cpp" />
@@ -460,6 +471,12 @@
     <ClCompile Include="..\..\src\ui\dlg\dlg_input.cpp" />
     <ClCompile Include="..\..\src\ui\dlg\dlg_main.cpp" />
     <ClCompile Include="..\..\src\ui\dlg\dlg_main_controls.cpp" />
+    <ClCompile Include="..\..\src\ui\dlg\dlg_review.cpp" />
+    <ClCompile Include="..\..\src\ui\embed_subs.cpp" />
+    <ClCompile Include="..\..\src\ui\tasks.cpp" />
+    <ClCompile Include="..\..\src\ui\dlg\dlg_schedule.cpp" />
+    <ClCompile Include="..\..\src\organize\airing.cpp" />
+    <ClCompile Include="..\..\src\ui\hato.cpp" />
     <ClCompile Include="..\..\src\ui\dlg\dlg_search.cpp" />
     <ClCompile Include="..\..\src\ui\dlg\dlg_season.cpp" />
     <ClCompile Include="..\..\src\ui\dlg\dlg_settings.cpp" />
@@ -487,6 +504,17 @@
     <ClInclude Include="..\..\deps\src\anisthesia\include\win_ui_automation.hpp" />
     <ClInclude Include="..\..\deps\src\anisthesia\include\win_util.hpp" />
     <ClInclude Include="..\..\deps\src\anisthesia\include\win_windows.hpp" />
+    <ClInclude Include="..\..\src\organize\anilist_catalog.h" />
+    <ClInclude Include="..\..\src\organize\catalog.h" />
+    <ClInclude Include="..\..\src\organize\internal.h" />
+    <ClInclude Include="..\..\src\organize\local_files.h" />
+    <ClInclude Include="..\..\src\organize\matcher.h" />
+    <ClInclude Include="..\..\src\organize\mover.h" />
+    <ClInclude Include="..\..\src\organize\parse.h" />
+    <ClInclude Include="..\..\src\organize\path_map.h" />
+    <ClInclude Include="..\..\src\organize\planner.h" />
+    <ClInclude Include="..\..\src\organize\relations.h" />
+    <ClInclude Include="..\..\src\organize\text.h" />
     <ClInclude Include="..\..\deps\src\anitomy\anitomy\anitomy.h" />
     <ClInclude Include="..\..\deps\src\anitomy\anitomy\element.h" />
     <ClInclude Include="..\..\deps\src\anitomy\anitomy\keyword.h" />
@@ -594,11 +622,6 @@
     <ClInclude Include="..\..\src\sync\anilist.h" />
     <ClInclude Include="..\..\src\sync\anilist_ratings.h" />
     <ClInclude Include="..\..\src\sync\anilist_util.h" />
-    <ClInclude Include="..\..\src\sync\kitsu.h" />
-    <ClInclude Include="..\..\src\sync\kitsu_types.h" />
-    <ClInclude Include="..\..\src\sync\kitsu_util.h" />
-    <ClInclude Include="..\..\src\sync\myanimelist.h" />
-    <ClInclude Include="..\..\src\sync\myanimelist_util.h" />
     <ClInclude Include="..\..\src\sync\service.h" />
     <ClInclude Include="..\..\src\sync\sync.h" />
     <ClInclude Include="..\..\src\taiga\announce.h" />
@@ -643,6 +666,12 @@
     <ClInclude Include="..\..\src\ui\dlg\dlg_history.h" />
     <ClInclude Include="..\..\src\ui\dlg\dlg_input.h" />
     <ClInclude Include="..\..\src\ui\dlg\dlg_main.h" />
+    <ClInclude Include="..\..\src\ui\dlg\dlg_review.h" />
+    <ClInclude Include="..\..\src\ui\embed_subs.h" />
+    <ClInclude Include="..\..\src\ui\tasks.h" />
+    <ClInclude Include="..\..\src\ui\dlg\dlg_schedule.h" />
+    <ClInclude Include="..\..\src\organize\airing.h" />
+    <ClInclude Include="..\..\src\ui\hato.h" />
     <ClInclude Include="..\..\src\ui\dlg\dlg_search.h" />
     <ClInclude Include="..\..\src\ui\dlg\dlg_season.h" />
     <ClInclude Include="..\..\src\ui\dlg\dlg_settings.h" />

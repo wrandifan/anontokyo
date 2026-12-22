@@ -436,6 +436,17 @@ const std::wstring& Item::GetMyNotes(bool check_queue) const {
   return queue_item ? *queue_item->notes : my_info_->notes;
 }
 
+const std::vector<std::wstring>& Item::GetMyCustomLists(bool check_queue) const {
+  static const std::vector<std::wstring> empty;
+  if (!my_info_.get())
+    return empty;
+
+  library::QueueItem* queue_item = check_queue ?
+      SearchQueue(library::QueueSearch::CustomLists) : nullptr;
+
+  return queue_item ? *queue_item->custom_lists : my_info_->custom_lists;
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 void Item::SetMyId(const std::wstring& id) {
@@ -516,6 +527,12 @@ void Item::SetMyNotes(const std::wstring& notes) {
   assert(my_info_.get());
 
   my_info_->notes = notes;
+}
+
+void Item::SetMyCustomLists(const std::vector<std::wstring>& custom_lists) {
+  assert(my_info_.get());
+
+  my_info_->custom_lists = custom_lists;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

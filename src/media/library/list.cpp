@@ -33,6 +33,7 @@ namespace anime {
 
 bool Database::LoadList() {
   ClearUserData();
+  custom_lists.clear();
 
   if (taiga::GetCurrentUsername().empty())
     return false;
@@ -54,6 +55,8 @@ bool Database::LoadList() {
   ReadDatabaseNode(node_database);
 
   auto node_library = document.child(L"library");
+  for (const auto node : node_library.child(L"custom_lists").children(L"list"))
+    custom_lists.push_back(node.attribute(L"name").value());
   for (auto node : node_library.children(L"anime")) {
     const auto id = XmlReadInt(node, L"id");
     auto& anime_item = items[id];
@@ -70,6 +73,12 @@ bool Database::LoadList() {
     anime_item.SetMyRewatching(XmlReadInt(node, L"rewatching"));
     anime_item.SetMyRewatchingEp(XmlReadInt(node, L"rewatching_ep"));
     anime_item.SetMyNotes(XmlReadStr(node, L"notes"));
+    {
+      std::vector<std::wstring> custom_lists;
+      for (const auto child : node.children(L"custom_list"))
+        custom_lists.push_back(child.attribute(L"name").value());
+      anime_item.SetMyCustomLists(custom_lists);
+    }
     anime_item.SetMyLastUpdated(XmlReadStr(node, L"last_updated"));
   }
 
@@ -92,6 +101,12 @@ bool Database::SaveList(bool include_database) const {
 
   auto node_library = document.append_child(L"library");
 
+  if (!custom_lists.empty()) {
+    auto node_lists = node_library.append_child(L"custom_lists");
+    for (const auto& name : custom_lists)
+      node_lists.append_child(L"list").append_attribute(L"name") = name.c_str();
+  }
+
   for (const auto& [id, item] : items) {
     if (item.IsInList()) {
       auto node = node_library.append_child(L"anime");
@@ -107,6 +122,8 @@ bool Database::SaveList(bool include_database) const {
       XmlWriteInt(node, L"rewatching", item.GetMyRewatching(false));
       XmlWriteInt(node, L"rewatching_ep", item.GetMyRewatchingEp());
       XmlWriteStr(node, L"notes", item.GetMyNotes(false));
+      for (const auto& name : item.GetMyCustomLists(false))
+        node.append_child(L"custom_list").append_attribute(L"name") = name.c_str();
       XmlWriteStr(node, L"last_updated", item.GetMyLastUpdated());
     }
   }
@@ -161,11 +178,6 @@ void Database::AddToList(int anime_id, MyStatus status) {
 
   if (taiga::GetCurrentUsername().empty()) {
     switch (sync::GetCurrentServiceId()) {
-      case sync::ServiceId::Kitsu:
-        ui::ChangeStatusText(
-            L"Please set the profile URL for your Kitsu account "
-            L"before adding anime to your list.");
-        break;
       default:
         ui::ChangeStatusText(
             L"Please set up your account before adding anime to your list.");
@@ -247,6 +259,8 @@ void Database::UpdateItem(const library::QueueItem& queue_item) {
     anime_item->SetMyRewatchedTimes(*queue_item.rewatched_times);
   if (queue_item.notes)
     anime_item->SetMyNotes(*queue_item.notes);
+  if (queue_item.custom_lists)
+    anime_item->SetMyCustomLists(*queue_item.custom_lists);
   if (queue_item.date_start)
     anime_item->SetMyDateStart(*queue_item.date_start);
   if (queue_item.date_finish)

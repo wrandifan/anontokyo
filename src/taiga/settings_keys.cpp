@@ -98,15 +98,6 @@ void Settings::InitKeyMap() const {
       // Services
       {AppSettingKey::SyncActiveService, {"account/update/activeservice", std::wstring{L"anilist"}}},
       {AppSettingKey::SyncAutoOnStart, {"account/myanimelist/login", false}},
-      {AppSettingKey::SyncServiceMalUsername, {"account/myanimelist/username", std::wstring{}}},
-      {AppSettingKey::SyncServiceMalAccessToken, {"account/myanimelist/accesstoken", std::wstring{}}},
-      {AppSettingKey::SyncServiceMalRefreshToken, {"account/myanimelist/refreshtoken", std::wstring{}}},
-      {AppSettingKey::SyncServiceKitsuDisplayName, {"account/kitsu/displayname", std::wstring{}}},
-      {AppSettingKey::SyncServiceKitsuEmail, {"account/kitsu/email", std::wstring{}}},
-      {AppSettingKey::SyncServiceKitsuUsername, {"account/kitsu/username", std::wstring{}}},
-      {AppSettingKey::SyncServiceKitsuPassword, {"account/kitsu/password", std::wstring{}}},
-      {AppSettingKey::SyncServiceKitsuPartialLibrary, {"account/kitsu/partiallibrary", true}},
-      {AppSettingKey::SyncServiceKitsuRatingSystem, {"account/kitsu/ratingsystem", std::wstring{L"regular"}}},
       {AppSettingKey::SyncServiceAniListUsername, {"account/anilist/username", std::wstring{}}},
       {AppSettingKey::SyncServiceAniListRatingSystem, {"account/anilist/ratingsystem", std::wstring{L"POINT_10"}}},
       {AppSettingKey::SyncServiceAniListToken, {"account/anilist/token", std::wstring{}}},
@@ -335,89 +326,6 @@ bool Settings::GetSyncAutoOnStart() const {
 
 void Settings::SetSyncAutoOnStart(const bool enabled) {
   set_value(AppSettingKey::SyncAutoOnStart, enabled);
-}
-
-std::wstring Settings::GetSyncServiceMalUsername() const {
-  return value<std::wstring>(AppSettingKey::SyncServiceMalUsername);
-}
-
-void Settings::SetSyncServiceMalUsername(const std::wstring& username) {
-  if (set_value(AppSettingKey::SyncServiceMalUsername, username)) {
-    if (sync::GetCurrentServiceId() == sync::ServiceId::MyAnimeList) {
-      changed_account_or_service_ = true;
-    }
-  }
-}
-
-std::wstring Settings::GetSyncServiceMalAccessToken() const {
-  return value<std::wstring>(AppSettingKey::SyncServiceMalAccessToken);
-}
-
-void Settings::SetSyncServiceMalAccessToken(const std::wstring& token) {
-  set_value(AppSettingKey::SyncServiceMalAccessToken, token);
-}
-
-std::wstring Settings::GetSyncServiceMalRefreshToken() const {
-  return value<std::wstring>(AppSettingKey::SyncServiceMalRefreshToken);
-}
-
-void Settings::SetSyncServiceMalRefreshToken(const std::wstring& token) {
-  set_value(AppSettingKey::SyncServiceMalRefreshToken, token);
-}
-
-std::wstring Settings::GetSyncServiceKitsuDisplayName() const {
-  return value<std::wstring>(AppSettingKey::SyncServiceKitsuDisplayName);
-}
-
-void Settings::SetSyncServiceKitsuDisplayName(const std::wstring& name) {
-  set_value(AppSettingKey::SyncServiceKitsuDisplayName, name);
-}
-
-std::wstring Settings::GetSyncServiceKitsuEmail() const {
-  return value<std::wstring>(AppSettingKey::SyncServiceKitsuEmail);
-}
-
-void Settings::SetSyncServiceKitsuEmail(const std::wstring& email) {
-  if (set_value(AppSettingKey::SyncServiceKitsuEmail, email)) {
-    set_value(AppSettingKey::SyncServiceKitsuDisplayName, std::wstring{});
-    set_value(AppSettingKey::SyncServiceKitsuUsername, std::wstring{});
-
-    if (sync::GetCurrentServiceId() == sync::ServiceId::Kitsu) {
-      changed_account_or_service_ = true;
-    }
-  }
-}
-
-std::wstring Settings::GetSyncServiceKitsuUsername() const {
-  return value<std::wstring>(AppSettingKey::SyncServiceKitsuUsername);
-}
-
-void Settings::SetSyncServiceKitsuUsername(const std::wstring& username) {
-  set_value(AppSettingKey::SyncServiceKitsuUsername, username);
-}
-
-std::wstring Settings::GetSyncServiceKitsuPassword() const {
-  return value<std::wstring>(AppSettingKey::SyncServiceKitsuPassword);
-}
-
-void Settings::SetSyncServiceKitsuPassword(const std::wstring& password) {
-  set_value(AppSettingKey::SyncServiceKitsuPassword, password);
-}
-
-bool Settings::GetSyncServiceKitsuPartialLibrary() const {
-  return value<bool>(AppSettingKey::SyncServiceKitsuPartialLibrary);
-}
-
-void Settings::SetSyncServiceKitsuPartialLibrary(const bool enabled) {
-  set_value(AppSettingKey::SyncServiceKitsuPartialLibrary, enabled);
-}
-
-std::wstring Settings::GetSyncServiceKitsuRatingSystem() const {
-  return value<std::wstring>(AppSettingKey::SyncServiceKitsuRatingSystem);
-}
-
-void Settings::SetSyncServiceKitsuRatingSystem(const std::wstring& rating_system) {
-  set_value(AppSettingKey::SyncServiceKitsuRatingSystem, rating_system);
 }
 
 std::wstring Settings::GetSyncServiceAniListUsername() const {

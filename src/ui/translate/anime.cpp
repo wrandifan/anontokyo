@@ -27,8 +27,6 @@
 #include "media/anime_season.h"
 #include "media/anime_util.h"
 #include "sync/anilist_util.h"
-#include "sync/kitsu_util.h"
-#include "sync/myanimelist_util.h"
 #include "sync/service.h"
 #include "taiga/settings.h"
 
@@ -37,10 +35,6 @@ namespace ui {
 std::wstring TranslateScore(const double value) {
   switch (sync::GetCurrentServiceId()) {
     default:
-    case sync::ServiceId::MyAnimeList:
-      return ToWstr(value, 2);
-    case sync::ServiceId::Kitsu:
-      return ToWstr(sync::kitsu::TranslateSeriesRatingTo(value), 2) + L"%";
     case sync::ServiceId::AniList:
       return ToWstr(sync::anilist::TranslateSeriesRatingTo(value), 0) + L"%";
   }

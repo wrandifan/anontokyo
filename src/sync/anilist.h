@@ -18,6 +18,7 @@
 
 #pragma once
 
+#include <functional>
 #include <string>
 
 namespace anime {
@@ -37,6 +38,13 @@ void SearchTitle(const std::wstring& title);
 void AddLibraryEntry(const library::QueueItem& queue_item);
 void DeleteLibraryEntry(const int id);
 void UpdateLibraryEntry(const library::QueueItem& queue_item);
+
+// Creates a new custom anime list on AniList (the whole list of names is
+// replaced, so this only works once the user's existing lists are known).
+// Calls on_done(true) after the list exists and anime::db.custom_lists is updated.
+// Saves a new order of the existing custom lists (same names, different order).
+void ReorderCustomLists(const std::vector<std::wstring>& lists, std::function<void(bool)> on_done = nullptr);
+void CreateCustomList(const std::wstring& name, std::function<void(bool)> on_done = nullptr);
 
 bool IsUserAuthenticated();
 void InvalidateUserAuthentication();

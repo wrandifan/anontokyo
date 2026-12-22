@@ -16,6 +16,8 @@
 ** along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+#include <algorithm>
+
 #include <windows/win/string.h>
 
 #include "sync/anilist.h"
@@ -36,6 +38,8 @@
 #include "taiga/settings.h"
 #include "track/recognition.h"
 #include "ui/translate.h"
+#include "ui/dlg/dlg_anime_list.h"
+#include "ui/dlg/dlg_main.h"
 #include "ui/ui.h"
 
 namespace sync::anilist {
@@ -55,6 +59,7 @@ constexpr auto kGetLibraryEntries = L"IDR_ANILIST_MEDIALISTCOLLECTION";
 constexpr auto kGetMetadataById = L"IDR_ANILIST_MEDIA";
 constexpr auto kGetSeason = L"IDR_ANILIST_MEDIASEASON";
 constexpr auto kMediaFields = L"IDR_ANILIST_MEDIAFIELDS";
+constexpr auto kUpdateUser = L"IDR_ANILIST_UPDATEUSER";
 constexpr auto kMediaListFields = L"IDR_ANILIST_MEDIALISTFIELDS";
 constexpr auto kSearchTitle = L"IDR_ANILIST_MEDIASEARCH";
 constexpr auto kUpdateLibraryEntry = L"IDR_ANILIST_SAVEMEDIALISTENTRY";
@@ -98,6 +103,30 @@ private:
 };
 
 static Account account;
+
+// True once the user's custom list names were read from AniList in this session
+static bool custom_lists_confirmed = false;
+
+// Custom list actions wait here while the user's lists are loaded from AniList
+static std::function<void()> after_lists_confirmed;
+
+// True when the action can run now. When a token exists but the lists were not
+// read yet, loads them (an authenticate request) and runs `retry` afterwards.
+static bool CustomListsReady(std::function<void()> retry) {
+  if (custom_lists_confirmed)
+    return true;
+  if (!taiga::settings.GetSyncServiceAniListToken().empty()) {
+    after_lists_confirmed = std::move(retry);
+    ui::ChangeStatusText(L"AniList: Loading your custom lists...");
+    sync::AuthenticateUser();
+  } else {
+    ui::ChangeStatusText(L"AniList: Sign in to change custom lists.");
+    ::MessageBox(ui::DlgMain.GetWindowHandle(),
+                 L"Custom lists can only be changed when you are signed in to AniList (Settings > Services).",
+                 L"Custom lists", MB_OK | MB_ICONINFORMATION);
+  }
+  return false;
+}
 
 bool IsUserAuthenticated() {
   return account.authenticated();
@@ -214,10 +243,6 @@ int ParseMediaObject(const Json& json) {
   anime_item.SetId(ToWstr(anime_id), ServiceId::AniList);
   anime_item.SetLastModified(time(nullptr));  // current time
 
-  if (const auto mal_id = JsonReadInt(json, "idMal")) {
-    anime_item.SetId(ToWstr(mal_id), ServiceId::MyAnimeList);
-  }
-
   anime_item.SetTitle(StrToWstr(JsonReadStr(json["title"], "userPreferred")));
   anime_item.SetType(TranslateSeriesTypeFrom(JsonReadStr(json, "format")));
   anime_item.SetAiringStatus(
@@ -312,6 +337,24 @@ int ParseMediaListObject(const Json& json) {
   anime_item.SetMyPrivate(JsonReadBool(json, "private"));
   anime_item.SetMyRewatchedTimes(JsonReadInt(json, "repeat"));
   anime_item.SetMyNotes(StrToWstr(JsonReadStr(json, "notes")));
+  {
+    std::vector<std::wstring> custom_lists;
+    const auto it = json.find("customLists");
+    const Json empty = Json::array();
+    for (const auto& entry : it != json.end() ? *it : empty) {
+      if (entry.is_object() && JsonReadBool(entry, "enabled")) {
+        auto name = StrToWstr(JsonReadStr(entry, "name"));
+        if (!name.empty()) {
+          if (std::find(anime::db.custom_lists.begin(), anime::db.custom_lists.end(), name) ==
+              anime::db.custom_lists.end()) {
+            anime::db.custom_lists.push_back(name);
+          }
+          custom_lists.push_back(std::move(name));
+        }
+      }
+    }
+    anime_item.SetMyCustomLists(custom_lists);
+  }
   anime_item.SetMyDateStart(TranslateFuzzyDateFrom(json["startedAt"]));
   anime_item.SetMyDateEnd(TranslateFuzzyDateFrom(json["completedAt"]));
   anime_item.SetMyLastUpdated(ToWstr(JsonReadInt(json, "updatedAt")));
@@ -323,7 +366,27 @@ void ParseUserObject(const Json& json) {
   Account::set_username(JsonReadStr(json, "name"));
   Account::set_rating_system(
       JsonReadStr(json["mediaListOptions"], "scoreFormat"));
+
+  // The user's custom lists, in the order AniList shows them (empty lists too)
+  std::vector<std::wstring> custom_lists;
+  if (const auto options = json.find("mediaListOptions");
+      options != json.end() && options->contains("animeList")) {
+    const auto& names = (*options)["animeList"]["customLists"];
+    for (const auto& name : names) {
+      if (name.is_string() && !name.get<std::string>().empty())
+        custom_lists.push_back(StrToWstr(name.get<std::string>()));
+    }
+  }
+  anime::db.custom_lists = std::move(custom_lists);
+  custom_lists_confirmed = json.contains("mediaListOptions") &&
+                           json["mediaListOptions"].contains("animeList");
   account.set_authenticated(true);
+
+  if (custom_lists_confirmed && after_lists_confirmed) {
+    auto retry = std::move(after_lists_confirmed);
+    after_lists_confirmed = nullptr;
+    retry();
+  }
 }
 
 bool HasError(const taiga::http::Response& response) {
@@ -663,6 +726,12 @@ void UpdateLibraryEntry(const library::QueueItem& queue_item) {
     variables["repeat"] = *queue_item.rewatched_times;
   if (queue_item.notes)
     variables["notes"] = WstrToStr(*queue_item.notes);
+  if (queue_item.custom_lists) {
+    Json names = Json::array();
+    for (const auto& name : *queue_item.custom_lists)
+      names.push_back(WstrToStr(name));
+    variables["customLists"] = names;
+  }
   if (queue_item.date_start)
     variables["startedAt"] = TranslateFuzzyDateTo(*queue_item.date_start);
   if (queue_item.date_finish)
@@ -701,6 +770,108 @@ void UpdateLibraryEntry(const library::QueueItem& queue_item) {
   };
 
   taiga::http::Send(request, on_transfer, on_response);
+}
+
+namespace {
+
+// Sends the complete, ordered set of custom list names. AniList answers with
+// the set it stored, which replaces the local copy.
+void SendCustomLists(const std::vector<std::wstring>& lists, const std::wstring& done_message,
+                     std::function<void(bool)> on_done) {
+  Json names = Json::array();
+  for (const auto& list : lists)
+    names.push_back(WstrToStr(list));
+  const Json variables{{"customLists", names}};
+
+  auto request = BuildRequest();
+  request.set_body(BuildRequestBody(gql::kUpdateUser, variables));
+
+  const auto on_transfer = [](const taiga::http::Transfer&) { return true; };
+
+  const auto on_response = [on_done, done_message](const taiga::http::Response& response) {
+    Json root;
+    if (HasError(response) || !JsonParseString(response.body(), root)) {
+      if (on_done)
+        on_done(false);
+      return;
+    }
+
+    std::vector<std::wstring> result;
+    const auto& options = root["data"]["UpdateUser"]["mediaListOptions"];
+    if (options.is_object() && options.contains("animeList")) {
+      for (const auto& n : options["animeList"]["customLists"]) {
+        if (n.is_string())
+          result.push_back(StrToWstr(n.get<std::string>()));
+      }
+    }
+    anime::db.custom_lists = std::move(result);
+    ui::DlgAnimeList.RefreshTabs();
+    ui::ChangeStatusText(done_message);
+    if (on_done)
+      on_done(true);
+  };
+
+  taiga::http::Send(request, on_transfer, on_response);
+}
+
+}  // namespace
+
+void ReorderCustomLists(const std::vector<std::wstring>& lists, std::function<void(bool)> on_done) {
+  if (!CustomListsReady([lists, on_done]() { ReorderCustomLists(lists, on_done); }))
+    return;
+
+  auto sorted_new = lists;
+  auto sorted_old = anime::db.custom_lists;
+  std::sort(sorted_new.begin(), sorted_new.end());
+  std::sort(sorted_old.begin(), sorted_old.end());
+  if (!account.authenticated() || !custom_lists_confirmed || sorted_new != sorted_old) {
+    ui::ChangeStatusText(L"AniList: Sign in to reorder custom lists.");
+    ::MessageBox(ui::DlgMain.GetWindowHandle(), L"Reordering custom lists needs you to be signed in to AniList, with your lists loaded (sync once first).", L"Custom lists", MB_OK | MB_ICONINFORMATION);
+    if (on_done)
+      on_done(false);
+    return;
+  }
+
+  const auto previous = anime::db.custom_lists;
+  anime::db.custom_lists = lists;  // show the new order right away
+  ui::DlgAnimeList.RefreshTabs();
+  ui::ChangeStatusText(L"AniList: Saving custom list order...");
+  SendCustomLists(lists, L"AniList: Custom list order saved.", [previous, on_done](bool ok) {
+    if (!ok) {
+      anime::db.custom_lists = previous;
+      ui::DlgAnimeList.RefreshTabs();
+      ui::ChangeStatusText(L"AniList: Could not save the custom list order.");
+    }
+    if (on_done)
+      on_done(ok);
+  });
+}
+
+void CreateCustomList(const std::wstring& name, std::function<void(bool)> on_done) {
+  const auto fail = [&on_done](const std::wstring& message) {
+    ui::ChangeStatusText(message);
+    if (on_done)
+      on_done(false);
+  };
+
+  if (!CustomListsReady([name, on_done]() { CreateCustomList(name, on_done); }))
+    return;
+  if (!account.authenticated())
+    return fail(L"AniList: Sign in to create custom lists.");
+
+  auto lists = anime::db.custom_lists;
+  const auto exists = [&](const std::wstring& n) {
+    return std::any_of(lists.begin(), lists.end(),
+                       [&](const std::wstring& l) { return IsEqual(l, n); });
+  };
+  auto trimmed = name;
+  Trim(trimmed);
+  if (trimmed.empty() || exists(trimmed))
+    return fail(L"AniList: That custom list already exists.");
+  lists.push_back(trimmed);
+
+  ui::ChangeStatusText(L"AniList: Creating custom list...");
+  SendCustomLists(lists, L"AniList: Custom list created.", on_done);
 }
 
 }  // namespace sync::anilist

@@ -81,6 +81,7 @@ void OnLibraryUpdateFailure(int id, const std::wstring& reason, bool not_approve
 bool OnLibraryEntriesEditDelete(const std::vector<int> ids);
 int OnLibraryEntriesEditEpisode(const std::vector<int> ids);
 bool OnLibraryEntriesEditNotes(const std::vector<int> ids, std::wstring& notes);
+bool OnNewCustomList(std::wstring& name);
 
 void OnHistoryAddItem(const library::QueueItem& queue_item);
 void OnHistoryChange(const library::QueueItem* queue_item = nullptr);
@@ -120,8 +121,6 @@ void OnMircDdeInitFail(bool testing = false);
 void OnMircDdeConnectionFail(bool testing = false);
 void OnMircDdeConnectionSuccess(const std::vector<std::wstring>& channels, bool testing = false);
 
-void OnMalRequestAccessTokenSuccess();
-void OnMalRequestAccessTokenError(const std::wstring& description);
 
 void OnLogin();
 

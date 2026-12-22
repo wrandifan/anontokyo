@@ -16,6 +16,8 @@
 ** along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+#include <algorithm>
+
 #include <windows/win/string.h>
 
 #include "ui/menu.h"
@@ -31,8 +33,6 @@
 #include "media/anime_util.h"
 #include "sync/anilist_ratings.h"
 #include "sync/anilist_util.h"
-#include "sync/kitsu_util.h"
-#include "sync/myanimelist_util.h"
 #include "sync/sync.h"
 #include "taiga/settings.h"
 #include "track/feed.h"
@@ -99,6 +99,25 @@ void MenuList::UpdateAnime(const anime::Item* anime_item) {
       menu->items[item_index - 1].checked = true;
       menu->items[item_index - 1].def = true;
     }
+  }
+
+  // Edit > Custom lists
+  menu = menu_list_.FindMenu(L"EditCustomLists");
+  if (menu) {
+    menu->items.clear();
+    if (anime::db.custom_lists.empty()) {
+      menu->CreateItem(L"", L"(no custom lists)", L"", false, false, false);
+    }
+    const auto& lists = anime_item->GetMyCustomLists();
+    for (size_t i = 0; i < anime::db.custom_lists.size(); ++i) {
+      auto label = anime::db.custom_lists[i];
+      ReplaceString(label, L"&", L"&&");
+      const bool checked = std::find(lists.begin(), lists.end(), anime::db.custom_lists[i]) !=
+                           lists.end();
+      menu->CreateItem(L"ToggleCustomList({})"_format(i), label, L"", checked);
+    }
+    menu->CreateItem();  // separator
+    menu->CreateItem(L"NewCustomList()", L"New custom list...");
   }
 
   // Play
@@ -199,23 +218,7 @@ void MenuList::UpdateAnnounce() {
 }
 
 void MenuList::UpdateExport() {
-  const auto menu = menu_list_.FindMenu(L"Export");
-  if (menu) {
-    for (auto& item : menu->items) {
-      if (item.action == L"ExportAsMalXml") {
-        switch (sync::GetCurrentServiceId()) {
-          case sync::ServiceId::MyAnimeList:
-          case sync::ServiceId::AniList:
-            item.enabled = true;
-            break;
-          default:
-            item.enabled = false;
-            break;
-        }
-        break;
-      }
-    }
-  }
+  // Nothing to update: Markdown export is always available.
 }
 
 void MenuList::UpdateExternalLinks() {
@@ -288,18 +291,6 @@ void MenuList::UpdateScore(const anime::Item* anime_item) {
     std::wstring current_rating;
 
     switch (sync::GetCurrentServiceId()) {
-      case sync::ServiceId::MyAnimeList:
-        ratings = sync::myanimelist::GetMyRatings();
-        current_rating = sync::myanimelist::TranslateMyRating(
-            anime_item->GetMyScore(), true);
-        break;
-      case sync::ServiceId::Kitsu: {
-        const auto rating_system = sync::kitsu::GetRatingSystem();
-        ratings = sync::kitsu::GetMyRatings(rating_system);
-        current_rating = sync::kitsu::TranslateMyRating(
-            anime_item->GetMyScore(), rating_system);
-        break;
-      }
       case sync::ServiceId::AniList: {
         const auto rating_system = sync::anilist::GetRatingSystem();
         ratings = sync::anilist::GetMyRatings(rating_system);

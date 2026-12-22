@@ -75,9 +75,7 @@ void SettingsDialog::SetCurrentSection(SettingsSections section) {
   switch (current_section_) {
     case kSettingsSectionServices:
       tab_.InsertItem(0, L"Main", kSettingsPageServicesMain);
-      tab_.InsertItem(1, L"MyAnimeList", kSettingsPageServicesMal);
-      tab_.InsertItem(2, L"Kitsu", kSettingsPageServicesKitsu);
-      tab_.InsertItem(3, L"AniList", kSettingsPageServicesAniList);
+      tab_.InsertItem(1, L"AniList", kSettingsPageServicesAniList);
       break;
     case kSettingsSectionLibrary:
       tab_.InsertItem(0, L"Folders", kSettingsPageLibraryFolders);
@@ -183,17 +181,6 @@ void SettingsDialog::OnOK() {
     taiga::settings.SetSyncActiveService(service_id);
     taiga::settings.SetSyncAutoOnStart(page->IsDlgButtonChecked(IDC_CHECK_START_LOGIN));
     combo.SetWindowHandle(nullptr);
-  }
-  // Services > MyAnimeList
-  page = &pages[kSettingsPageServicesMal];
-  if (page->IsWindow()) {
-    taiga::settings.SetSyncServiceMalUsername(page->GetDlgItemText(IDC_EDIT_USER_MAL));
-  }
-  // Services > Kitsu
-  page = &pages[kSettingsPageServicesKitsu];
-  if (page->IsWindow()) {
-    taiga::settings.SetSyncServiceKitsuEmail(page->GetDlgItemText(IDC_EDIT_USER_KITSU));
-    taiga::settings.SetSyncServiceKitsuPassword(Base64Encode(page->GetDlgItemText(IDC_EDIT_PASS_KITSU)));
   }
   // Services > AniList
   page = &pages[kSettingsPageServicesAniList];

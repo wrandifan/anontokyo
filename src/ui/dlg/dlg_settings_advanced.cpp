@@ -37,7 +37,6 @@ std::vector<AdvancedSetting> GetAdvancedSettingKeys() {
     AdvancedSetting::RecognitionIgnoredStrings,
     AdvancedSetting::RecognitionLookupParentDirectories,
     AdvancedSetting::RecognitionDetectionInterval,
-    AdvancedSetting::SyncServiceKitsuPartialLibrary,
     AdvancedSetting::ShareDiscordApplicationId,
     AdvancedSetting::TorrentFilterArchiveMaxCount,
     AdvancedSetting::TorrentDownloadFileLocation,
@@ -74,8 +73,6 @@ std::wstring GetAdvancedSettingDescription(const AdvancedSetting key) {
       return L"Recognition / Look up parent directories";
     case AdvancedSetting::RecognitionDetectionInterval:
       return L"Recognition / Media detection interval";
-    case AdvancedSetting::SyncServiceKitsuPartialLibrary:
-      return L"Services / Kitsu / Download partial library";
     case AdvancedSetting::ShareDiscordApplicationId:
       return L"Sharing / Discord / Application ID";
     case AdvancedSetting::TorrentFilterArchiveMaxCount:
@@ -121,8 +118,6 @@ std::wstring GetAdvancedSettingValue(const AdvancedSetting key) {
       return bool_to_wstr(taiga::settings.GetRecognitionLookupParentDirectories());
     case AdvancedSetting::RecognitionDetectionInterval:
       return ToWstr(taiga::settings.GetRecognitionDetectionInterval());
-    case AdvancedSetting::SyncServiceKitsuPartialLibrary:
-      return bool_to_wstr(taiga::settings.GetSyncServiceKitsuPartialLibrary());
     case AdvancedSetting::ShareDiscordApplicationId:
       return taiga::settings.GetShareDiscordApplicationId();
     case AdvancedSetting::TorrentFilterArchiveMaxCount:
@@ -176,9 +171,6 @@ void SetAdvancedSetting(const AdvancedSetting key, const std::wstring& value) {
       break;
     case AdvancedSetting::RecognitionDetectionInterval:
       taiga::settings.SetRecognitionDetectionInterval(ToInt(value));
-      break;
-    case AdvancedSetting::SyncServiceKitsuPartialLibrary:
-      taiga::settings.SetSyncServiceKitsuPartialLibrary(ToBool(value));
       break;
     case AdvancedSetting::ShareDiscordApplicationId:
       taiga::settings.SetShareDiscordApplicationId(value);

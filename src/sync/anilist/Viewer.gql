@@ -4,6 +4,9 @@
     name
     mediaListOptions {
       scoreFormat
+      animeList {
+        customLists
+      }
     }
   }
 }

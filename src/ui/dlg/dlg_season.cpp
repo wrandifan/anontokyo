@@ -488,16 +488,11 @@ LRESULT SeasonDialog::OnListCustomDraw(LPARAM lParam) {
       DRAWLINE(L"Aired:");
       DRAWLINE(L"Episodes:");
       switch (current_service) {
-        case sync::ServiceId::MyAnimeList:
         case sync::ServiceId::AniList:
           DRAWLINE(L"Genres:");
           break;
-        case sync::ServiceId::Kitsu:
-          DRAWLINE(L"Categories:");
-          break;
       }
       switch (current_service) {
-        case sync::ServiceId::MyAnimeList:
         case sync::ServiceId::AniList:
           DRAWLINE(L"Producers:");
           break;
@@ -517,7 +512,6 @@ LRESULT SeasonDialog::OnListCustomDraw(LPARAM lParam) {
       DRAWLINE(ui::TranslateNumber(anime_item->GetEpisodeCount(), L"Unknown"));
       DRAWLINE(anime_item->GetGenres().empty() ? L"?" : Join(anime_item->GetGenres(), L", "));
       switch (current_service) {
-        case sync::ServiceId::MyAnimeList:
         case sync::ServiceId::AniList: {
           const auto producers = anime::GetStudiosAndProducers(*anime_item);
           DRAWLINE(producers.empty() ? L"?" : Join(producers, L", "));
@@ -866,11 +860,8 @@ void SeasonDialog::SetViewMode(int mode) {
 int SeasonDialog::GetLineCount() const {
   switch (sync::GetCurrentServiceId()) {
     default:
-    case sync::ServiceId::MyAnimeList:
     case sync::ServiceId::AniList:
       return 6;
-    case sync::ServiceId::Kitsu:
-      return 5;  // missing producers
   }
 }
 

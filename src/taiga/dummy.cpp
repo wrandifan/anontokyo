@@ -25,8 +25,6 @@ namespace taiga {
 
 void InitializeDummies() {
   dummy_anime.SetSource(sync::GetCurrentServiceId());
-  dummy_anime.SetId(L"4224", sync::ServiceId::MyAnimeList);
-  dummy_anime.SetId(L"3532", sync::ServiceId::Kitsu);
   dummy_anime.SetId(L"4224", sync::ServiceId::AniList);
   dummy_anime.SetSlug(L"toradora");
   dummy_anime.SetTitle(L"Toradora!");

@@ -16,6 +16,8 @@
 ** along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+#include <algorithm>
+
 #include <windows/win/common_dialogs.h>
 
 #include "ui/command.h"
@@ -33,9 +35,8 @@
 #include "media/library/history.h"
 #include "media/library/list_util.h"
 #include "media/library/queue.h"
+#include "sync/anilist.h"
 #include "sync/anilist_util.h"
-#include "sync/kitsu_util.h"
-#include "sync/myanimelist_util.h"
 #include "sync/sync.h"
 #include "taiga/announce.h"
 #include "taiga/resource.h"
@@ -95,21 +96,6 @@ void ExecuteCommand(const std::wstring& str, WPARAM wParam, LPARAM lParam) {
   //////////////////////////////////////////////////////////////////////////////
   // Export
 
-  // ExportAsMalXml()
-  //   Exports library in MAL XML format.
-  } else if (command == L"ExportAsMalXml") {
-    std::wstring path;
-    if (win::BrowseForFolder(ui::GetWindowHandle(ui::Dialog::Main),
-                             L"Select Export Location", L"", path)) {
-      AddTrailingSlash(path);
-      path += L"animelist_{}.xml"_format(std::time(nullptr));
-      if (library::ExportAsMalXml(path)) {
-        ui::ChangeStatusText(L"Exported list to: " + path);
-      } else {
-        ui::ChangeStatusText(L"Could not export list to: " + path);
-      }
-    }
-
   // ExportAsMarkdown()
   //   Exports library in Markdown format.
   } else if (command == L"ExportAsMarkdown") {
@@ -150,12 +136,6 @@ void ExecuteCommand(const std::wstring& str, WPARAM wParam, LPARAM lParam) {
   } else if (command == L"ViewAnimePage") {
     const auto view_anime_page = [](const int anime_id) {
       switch (sync::GetCurrentServiceId()) {
-        case sync::ServiceId::MyAnimeList:
-          sync::myanimelist::ViewAnimePage(anime_id);
-          break;
-        case sync::ServiceId::Kitsu:
-          sync::kitsu::ViewAnimePage(anime_id);
-          break;
         case sync::ServiceId::AniList:
           sync::anilist::ViewAnimePage(anime_id);
           break;
@@ -192,37 +172,6 @@ void ExecuteCommand(const std::wstring& str, WPARAM wParam, LPARAM lParam) {
         view_trailer(anime_id);
       }
     }
-
-  // ViewUpcomingAnime
-  //   Opens up upcoming anime page on MAL.
-  } else if (command == L"ViewUpcomingAnime") {
-    switch (sync::GetCurrentServiceId()) {
-      case sync::ServiceId::MyAnimeList:
-        sync::myanimelist::ViewUpcomingAnime();
-        break;
-    }
-
-  // MalViewPanel()
-  // MalViewProfile()
-  // MalViewHistory()
-  //   Opens up MyAnimeList user pages.
-  } else if (command == L"MalViewPanel") {
-    sync::myanimelist::ViewPanel();
-  } else if (command == L"MalViewProfile") {
-    sync::myanimelist::ViewProfile();
-  } else if (command == L"MalViewHistory") {
-    sync::myanimelist::ViewHistory();
-
-  // KitsuViewFeed()
-  // KitsuViewLibrary()
-  // KitsuViewProfile()
-  //   Opens up Kitsu user pages.
-  } else if (command == L"KitsuViewFeed") {
-    sync::kitsu::ViewFeed();
-  } else if (command == L"KitsuViewLibrary") {
-    sync::kitsu::ViewLibrary();
-  } else if (command == L"KitsuViewProfile") {
-    sync::kitsu::ViewProfile();
 
   // AniListViewProfile()
   // AniListViewStats()
@@ -590,6 +539,67 @@ void ExecuteCommand(const std::wstring& str, WPARAM wParam, LPARAM lParam) {
       queue_item.anime_id = anime_id;
       queue_item.mode = library::QueueItemMode::Update;
       library::queue.Add(queue_item);
+    }
+
+  // ToggleCustomList(index)
+  //   Adds the anime to, or removes it from, an AniList custom list. The
+  //   index points into anime::db.custom_lists. The state of the first anime
+  //   decides whether the others are added or removed.
+  //   lParam is a pointer to a vector of anime IDs.
+  } else if (command == L"ToggleCustomList") {
+    const auto& anime_ids = *reinterpret_cast<std::vector<int>*>(lParam);
+    const auto index = static_cast<size_t>(ToInt(body));
+    const auto first = anime_ids.empty() ? nullptr : anime::db.Find(anime_ids.front());
+    if (first && index < anime::db.custom_lists.size()) {
+      const auto name = anime::db.custom_lists[index];
+      const auto& first_lists = first->GetMyCustomLists();
+      const bool remove = std::find(first_lists.begin(), first_lists.end(), name) !=
+                          first_lists.end();
+      for (const auto& anime_id : anime_ids) {
+        const auto anime_item = anime::db.Find(anime_id);
+        if (!anime_item || !anime_item->IsInList())
+          continue;
+        auto lists = anime_item->GetMyCustomLists();
+        const auto it = std::find(lists.begin(), lists.end(), name);
+        if (remove && it != lists.end()) {
+          lists.erase(it);
+        } else if (!remove && it == lists.end()) {
+          lists.push_back(name);
+        } else {
+          continue;
+        }
+        library::QueueItem queue_item;
+        queue_item.anime_id = anime_id;
+        queue_item.custom_lists = lists;
+        queue_item.mode = library::QueueItemMode::Update;
+        library::queue.Add(queue_item);
+      }
+    }
+
+  // NewCustomList()
+  //   Asks for a name and creates a new AniList custom list, then adds the
+  //   selected anime to it.
+  //   lParam is a pointer to a vector of anime IDs.
+  } else if (command == L"NewCustomList") {
+    const auto anime_ids = *reinterpret_cast<std::vector<int>*>(lParam);
+    std::wstring name;
+    if (ui::OnNewCustomList(name)) {
+      sync::anilist::CreateCustomList(name, [anime_ids, name](bool success) {
+        if (!success)
+          return;
+        for (const auto& anime_id : anime_ids) {
+          const auto anime_item = anime::db.Find(anime_id);
+          if (!anime_item || !anime_item->IsInList())
+            continue;
+          auto lists = anime_item->GetMyCustomLists();
+          lists.push_back(name);
+          library::QueueItem queue_item;
+          queue_item.anime_id = anime_id;
+          queue_item.custom_lists = lists;
+          queue_item.mode = library::QueueItemMode::Update;
+          library::queue.Add(queue_item);
+        }
+      });
     }
 
   // EditNotes(notes)

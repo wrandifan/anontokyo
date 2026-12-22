@@ -119,6 +119,7 @@ public:
   const Date& GetMyDateEnd(bool check_queue = true) const;
   const std::wstring& GetMyLastUpdated() const;
   const std::wstring& GetMyNotes(bool check_queue = true) const;
+  const std::vector<std::wstring>& GetMyCustomLists(bool check_queue = true) const;
 
   void SetMyId(const std::wstring& id);
   void SetMyLastWatchedEpisode(int number);
@@ -134,6 +135,7 @@ public:
   void SetMyDateEnd(const std::wstring& date);
   void SetMyLastUpdated(const std::wstring& last_updated);
   void SetMyNotes(const std::wstring& notes);
+  void SetMyCustomLists(const std::vector<std::wstring>& custom_lists);
 
   //////////////////////////////////////////////////////////////////////////////
   // Local data

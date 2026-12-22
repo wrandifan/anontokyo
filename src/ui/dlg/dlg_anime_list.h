@@ -20,6 +20,7 @@
 
 #include <map>
 #include <optional>
+#include <string>
 
 #include <windows/win/common_controls.h>
 #include <windows/win/dialog.h>
@@ -74,14 +75,24 @@ public:
   std::vector<int> GetCurrentIds();
   anime::Item* GetCurrentItem();
   anime::MyStatus GetCurrentStatus();
+  const std::wstring& GetCurrentCustomList() const;
+  void SelectTab(int tab_index);
   void RebuildIdCache();
 
   int GetListIndex(int anime_id);
-  void RefreshList(std::optional<anime::MyStatus> status = std::nullopt);
+  void RefreshList(std::optional<anime::MyStatus> status = std::nullopt,
+                   bool custom_list_tab = false);
   void RefreshListItem(int anime_id);
   void RefreshListItemColumns(int index, const anime::Item& anime_item);
   void RefreshTabs(std::optional<anime::MyStatus> status = std::nullopt);
 
+  void MoveTab(int from_tab, int to_tab);
+  void MoveTabLive(int from, int to);
+  void CommitTabOrder();
+  static std::wstring TabText(LPARAM param);
+  void LoadTabOrder();
+  void SaveTabOrder() const;
+  static std::wstring TabKey(LPARAM param);
   void GoToPreviousTab();
   void GoToNextTab();
 
@@ -141,10 +152,20 @@ public:
   } listview;
 
   // Other controls
-  win::Tab tab;
+  class TabControl : public win::Tab {
+  public:
+    LRESULT WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
+    AnimeListDialog* parent = nullptr;
+    int press_index = -1;
+    POINT press_point{};
+    bool dragging = false;
+    HWND ghost = nullptr;  // floating label while a tab is held
+  } tab;
 
 private:
   anime::MyStatus current_status_;
+  std::wstring current_custom_list_;  // empty: a status tab is selected
+  std::vector<std::wstring> tab_order_;  // saved tab order, see TabKey()
 };
 
 extern AnimeListDialog DlgAnimeList;

@@ -20,7 +20,6 @@
 #include "base/gfx.h"
 #include "base/string.h"
 #include "media/anime_db.h"
-#include "sync/kitsu_util.h"
 #include "sync/service.h"
 #include "taiga/resource.h"
 #include "taiga/settings.h"
@@ -170,16 +169,6 @@ void StatsDialog::Refresh() {
     Five,
     Ten,
   } rating_type = RatingType::Ten;
-  switch (sync::GetCurrentServiceId()) {
-    case sync::ServiceId::Kitsu:
-      switch (sync::kitsu::GetRatingSystem()) {
-        case sync::kitsu::RatingSystem::Regular:
-          rating_type = RatingType::Five;
-          break;
-      }
-      break;
-  }
-
   // Anime list
   std::wstring text;
   text += ToWstr(taiga::stats.anime_count) + L"\n";

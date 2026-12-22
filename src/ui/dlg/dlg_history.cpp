@@ -25,6 +25,8 @@
 #include "media/library/history.h"
 #include "media/library/queue.h"
 #include "taiga/resource.h"
+#include <algorithm>
+
 #include "ui/dlg/dlg_history.h"
 #include "ui/dlg/dlg_main.h"
 #include "ui/command.h"
@@ -215,6 +217,21 @@ void HistoryDialog::RefreshList() {
       AppendString(details, L"Times rewatched: " + ui::TranslateNumber(*it->rewatched_times));
     if (it->notes)
       AppendString(details, L"Notes: \"{}\""_format(*it->notes));
+    if (it->custom_lists) {
+      // Show what changed compared to the last synced state
+      const auto& synced = anime_item->GetMyCustomLists(false);
+      const auto contains = [](const std::vector<std::wstring>& v, const std::wstring& n) {
+        return std::find(v.begin(), v.end(), n) != v.end();
+      };
+      for (const auto& name : *it->custom_lists) {
+        if (!contains(synced, name))
+          AppendString(details, L"Add to custom list: \"{}\""_format(name));
+      }
+      for (const auto& name : synced) {
+        if (!contains(*it->custom_lists, name))
+          AppendString(details, L"Remove from custom list: \"{}\""_format(name));
+      }
+    }
     if (it->date_start)
       AppendString(details, L"Date started: " + it->date_start->to_string());
     if (it->date_finish)

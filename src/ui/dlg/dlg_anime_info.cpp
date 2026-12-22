@@ -87,6 +87,7 @@ BOOL AnimeDialog::OnInitDialog() {
     case AnimeDialogMode::AnimeInformation:
       tab_.InsertItem(0, L"Main information", 0);
       tab_.InsertItem(1, L"My list and settings", 0);
+      tab_.InsertItem(2, L"Local", 0);
       break;
     case AnimeDialogMode::NowPlaying:
       tab_.Hide();
@@ -96,12 +97,15 @@ BOOL AnimeDialog::OnInitDialog() {
   // Initialize pages
   page_series_info.parent = this;
   page_my_info.parent = this;
+  page_local_info.parent = this;
   page_series_info.Create(IDD_ANIME_INFO_PAGE01, GetWindowHandle(), false);
   switch (mode_) {
     case AnimeDialogMode::AnimeInformation:
       page_my_info.Create(IDD_ANIME_INFO_PAGE02, GetWindowHandle(), false);
+      page_local_info.Create(IDD_ANIME_INFO_PAGE03, GetWindowHandle(), false);
       EnableThemeDialogTexture(page_series_info.GetWindowHandle(), ETDT_ENABLETAB);
       EnableThemeDialogTexture(page_my_info.GetWindowHandle(), ETDT_ENABLETAB);
+      EnableThemeDialogTexture(page_local_info.GetWindowHandle(), ETDT_ENABLETAB);
       break;
     case AnimeDialogMode::NowPlaying:
       break;
@@ -123,7 +127,7 @@ void AnimeDialog::OnOK() {
   auto anime_item = anime::db.Find(anime_id_);
 
   if (anime_item && anime_item->IsInList())
-    if (!page_my_info.Save())
+    if (!page_my_info.Save() || !page_local_info.Save())
       return;
 
   EndDialog(IDOK);
@@ -308,6 +312,7 @@ BOOL AnimeDialog::PreTranslateMessage(MSG* pMsg) {
       // Refresh
       case VK_F5:
         page_my_info.Refresh(anime_id_);
+        page_local_info.Refresh(anime_id_);
         page_series_info.Refresh(anime_id_, false);
         if (anime::IsValidId(anime_id_)) {
           UpdateTitle(true);
@@ -408,12 +413,31 @@ bool AnimeDialog::IsTabVisible() const {
 }
 
 void AnimeDialog::GoToPreviousTab() {
-  SetCurrentPage(current_page_ == AnimePageType::SeriesInfo ?
-                 AnimePageType::MyInfo : AnimePageType::SeriesInfo);
+  switch (current_page_) {
+    case AnimePageType::MyInfo:
+      SetCurrentPage(AnimePageType::SeriesInfo);
+      break;
+    case AnimePageType::LocalInfo:
+      SetCurrentPage(AnimePageType::MyInfo);
+      break;
+    default:
+      SetCurrentPage(AnimePageType::LocalInfo);
+      break;
+  }
 }
 
 void AnimeDialog::GoToNextTab() {
-  GoToPreviousTab();
+  switch (current_page_) {
+    case AnimePageType::SeriesInfo:
+      SetCurrentPage(AnimePageType::MyInfo);
+      break;
+    case AnimePageType::MyInfo:
+      SetCurrentPage(AnimePageType::LocalInfo);
+      break;
+    default:
+      SetCurrentPage(AnimePageType::SeriesInfo);
+      break;
+  }
 }
 
 AnimeDialogMode AnimeDialog::GetMode() const {
@@ -456,24 +480,36 @@ void AnimeDialog::SetCurrentPage(AnimePageType index) {
     case AnimePageType::None:
       image_label_.Hide();
       page_my_info.Hide();
+      page_local_info.Hide();
       page_series_info.Hide();
       sys_link_.Show();
       break;
     case AnimePageType::SeriesInfo:
       image_label_.Show();
       page_my_info.Hide();
+      page_local_info.Hide();
       page_series_info.Show();
       sys_link_.Show(mode_ == AnimeDialogMode::NowPlaying || !anime_in_list);
       break;
     case AnimePageType::MyInfo:
       image_label_.Show();
       page_series_info.Hide();
+      page_local_info.Hide();
       page_my_info.Show();
+      sys_link_.Hide();
+      break;
+    case AnimePageType::LocalInfo:
+      image_label_.Show();
+      page_series_info.Hide();
+      page_my_info.Hide();
+      page_local_info.Show();
+      page_local_info.EnsureFiles();
       sys_link_.Hide();
       break;
     case AnimePageType::NotRecognized:
       image_label_.Show();
       page_my_info.Hide();
+      page_local_info.Hide();
       page_series_info.Hide();
       sys_link_.Show();
       break;
@@ -491,6 +527,9 @@ void AnimeDialog::SetCurrentPage(AnimePageType index) {
           break;
         case AnimePageType::MyInfo:
           page_my_info.SetFocus();
+          break;
+        case AnimePageType::LocalInfo:
+          page_local_info.SetFocus();
           break;
         case AnimePageType::NotRecognized:
           sys_link_.SetFocus();
@@ -696,9 +735,6 @@ void AnimeDialog::Refresh(bool image, bool series_info, bool my_info, bool conne
       content += L"Upcoming:\n";
       add_info_lines(upcoming);
       content += L"\n\n";
-    } else {
-      if (sync::GetCurrentServiceId() == sync::ServiceId::MyAnimeList)
-        content += L"<a href=\"ViewUpcomingAnime()\">View upcoming anime</a>";
     }
 
     sys_link_.SetText(content);
@@ -743,8 +779,10 @@ void AnimeDialog::Refresh(bool image, bool series_info, bool my_info, bool conne
   // Refresh pages
   if (series_info)
     page_series_info.Refresh(anime_id_, connect);
-  if (my_info)
+  if (my_info) {
     page_my_info.Refresh(anime_id_);
+    page_local_info.Refresh(anime_id_);
+  }
   SetCurrentPage(current_page_);
 
   // Update controls
@@ -821,6 +859,7 @@ void AnimeDialog::UpdateControlPositions(const SIZE* size) {
   }
   page_series_info.SetPosition(nullptr, rect_page);
   page_my_info.SetPosition(nullptr, rect_page);
+  page_local_info.SetPosition(nullptr, rect_page);
 }
 
 void AnimeDialog::UpdateTitle(bool refreshing) {

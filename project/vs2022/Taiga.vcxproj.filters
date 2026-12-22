@@ -1,6 +1,11 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup>
+    <Filter Include="organize">
+      <UniqueIdentifier>{7b1c0f0e-5a53-4a52-9e0a-0a6f6d6f7001}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+  <ItemGroup>
     <Filter Include="base">
       <UniqueIdentifier>{7445b39f-ce54-4d5d-8b95-9a45f6138c5f}</UniqueIdentifier>
     </Filter>
@@ -402,18 +407,6 @@
     </ClCompile>
     <ClCompile Include="..\..\src\sync\anilist_util.cpp">
       <Filter>sync\anilist</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\src\sync\kitsu.cpp">
-      <Filter>sync\kitsu</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\src\sync\kitsu_util.cpp">
-      <Filter>sync\kitsu</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\src\sync\myanimelist.cpp">
-      <Filter>sync\myanimelist</Filter>
-    </ClCompile>
-    <ClCompile Include="..\..\src\sync\myanimelist_util.cpp">
-      <Filter>sync\myanimelist</Filter>
     </ClCompile>
     <ClCompile Include="..\..\src\taiga\announce.cpp">
       <Filter>taiga</Filter>
@@ -933,21 +926,6 @@
     <ClInclude Include="..\..\src\sync\anilist_util.h">
       <Filter>sync\anilist</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\src\sync\kitsu.h">
-      <Filter>sync\kitsu</Filter>
-    </ClInclude>
-    <ClInclude Include="..\..\src\sync\kitsu_types.h">
-      <Filter>sync\kitsu</Filter>
-    </ClInclude>
-    <ClInclude Include="..\..\src\sync\kitsu_util.h">
-      <Filter>sync\kitsu</Filter>
-    </ClInclude>
-    <ClInclude Include="..\..\src\sync\myanimelist_util.h">
-      <Filter>sync\myanimelist</Filter>
-    </ClInclude>
-    <ClInclude Include="..\..\src\sync\myanimelist.h">
-      <Filter>sync\myanimelist</Filter>
-    </ClInclude>
     <ClInclude Include="..\..\src\taiga\announce.h">
       <Filter>taiga</Filter>
     </ClInclude>
@@ -1205,5 +1183,118 @@
     <ResourceCompile Include="..\..\src\taiga\version.rc">
       <Filter>taiga</Filter>
     </ResourceCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\src\organize\anilist_catalog.cpp">
+      <Filter>organize</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\organize\catalog.cpp">
+      <Filter>organize</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\organize\matcher.cpp">
+      <Filter>organize</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\organize\mover.cpp">
+      <Filter>organize</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\organize\parse.cpp">
+      <Filter>organize</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\organize\path_map.cpp">
+      <Filter>organize</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\organize\planner.cpp">
+      <Filter>organize</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\organize\planner_fix.cpp">
+      <Filter>organize</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\organize\relations.cpp">
+      <Filter>organize</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\organize\reports.cpp">
+      <Filter>organize</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\organize\text.cpp">
+      <Filter>organize</Filter>
+    </ClCompile>
+    <ClInclude Include="..\..\src\organize\anilist_catalog.h">
+      <Filter>organize</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\organize\catalog.h">
+      <Filter>organize</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\organize\internal.h">
+      <Filter>organize</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\organize\matcher.h">
+      <Filter>organize</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\organize\mover.h">
+      <Filter>organize</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\organize\parse.h">
+      <Filter>organize</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\organize\path_map.h">
+      <Filter>organize</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\organize\planner.h">
+      <Filter>organize</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\organize\relations.h">
+      <Filter>organize</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\organize\text.h">
+      <Filter>organize</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\src\organize\local_files.cpp">
+      <Filter>organize</Filter>
+    </ClCompile>
+    <ClInclude Include="..\..\src\organize\local_files.h">
+      <Filter>organize</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\src\ui\dlg\dlg_review.cpp">
+      <Filter>organize</Filter>
+    </ClCompile>
+    <ClInclude Include="..\..\src\ui\dlg\dlg_review.h">
+      <Filter>organize</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\src\ui\embed_subs.cpp">
+      <Filter>organize</Filter>
+    </ClCompile>
+    <ClInclude Include="..\..\src\ui\embed_subs.h">
+      <Filter>organize</Filter>
+    </ClInclude>
+    <ClCompile Include="..\..\src\ui\dlg\dlg_schedule.cpp">
+      <Filter>organize</Filter>
+    </ClCompile>
+    <ClInclude Include="..\..\src\ui\dlg\dlg_schedule.h">
+      <Filter>organize</Filter>
+    </ClInclude>
+    <ClCompile Include="..\..\src\organize\airing.cpp">
+      <Filter>organize</Filter>
+    </ClCompile>
+    <ClInclude Include="..\..\src\organize\airing.h">
+      <Filter>organize</Filter>
+    </ClInclude>
+    <ClCompile Include="..\..\src\ui\tasks.cpp">
+      <Filter>organize</Filter>
+    </ClCompile>
+    <ClInclude Include="..\..\src\ui\tasks.h">
+      <Filter>organize</Filter>
+    </ClInclude>
+    <ClCompile Include="..\..\src\ui\hato.cpp">
+      <Filter>organize</Filter>
+    </ClCompile>
+    <ClInclude Include="..\..\src\ui\hato.h">
+      <Filter>organize</Filter>
+    </ClInclude>
   </ItemGroup>
 </Project>

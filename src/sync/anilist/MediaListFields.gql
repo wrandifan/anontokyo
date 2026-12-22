@@ -5,6 +5,7 @@ progress
 repeat
 private
 notes
+customLists(asArray: true)
 startedAt { year month day }
 completedAt { year month day }
 updatedAt

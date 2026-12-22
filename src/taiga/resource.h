@@ -1,4 +1,4 @@
-#ifndef IDC_STATIC
+﻿#ifndef IDC_STATIC
 #define IDC_STATIC (-1)
 #endif
 
@@ -7,6 +7,9 @@
 #define IDD_ANIME_INFO                          111
 #define IDD_ANIME_INFO_PAGE01                   112
 #define IDD_ANIME_INFO_PAGE02                   113
+#define IDD_ANIME_INFO_PAGE03                   199
+#define IDD_REVIEW                              200
+#define IDD_SCHEDULE                            201
 #define IDD_ANIME_LIST                          114
 #define IDD_FEED_CONDITION                      115
 #define IDD_FEED_FILTER                         116
@@ -140,6 +143,48 @@
 #define IDC_LINK_ACCOUNT_MAL                    1101
 #define IDC_LINK_ANIME_FANSUB                   1102
 #define IDC_LINK_NOWPLAYING                     1104
+#define IDC_BUTTON_CUSTOMLISTS                  1105
+#define IDC_STATIC_CUSTOMLISTS                  1181
+#define IDC_LIST_LOCAL_FILES                    1182
+#define IDC_STATIC_LOCAL_NONE                   1183
+#define IDC_BUTTON_MATCH_FOLDER                 1184
+#define IDC_LIST_REVIEW                         1185
+#define IDC_BUTTON_REVIEW_SCAN                  1186
+#define IDC_BUTTON_REVIEW_OPEN                  1187
+#define IDC_BUTTON_REVIEW_DISMISS               1188
+#define IDC_STATIC_REVIEW_STATUS                1189
+#define IDC_BUTTON_REVIEW_KEEP                  1190
+#define IDC_COMBO_REVIEW_FILTER                 1191
+#define IDC_PROGRESS_REVIEW                     1192
+#define IDC_BUTTON_REVIEW_FETCH                 1193
+#define IDC_BUTTON_LOCAL_FETCH                  1194
+#define IDC_LINK_ANIME_SUBGROUP                 1195
+#define IDC_BUTTON_LOCAL_OPEN                   1196
+#define IDC_BUTTON_LOCAL_TORRENTS               1197
+#define IDC_BUTTON_LOCAL_EMBED                  1198
+#define IDC_BUTTON_REVIEW_SELECTALL             1199
+#define IDC_BUTTON_SCHEDULE_PREV                1200
+#define IDC_BUTTON_SCHEDULE_TODAY               1201
+#define IDC_BUTTON_SCHEDULE_NEXT                1202
+#define IDC_BUTTON_SCHEDULE_REFRESH             1203
+#define IDC_STATIC_SCHEDULE_WEEK                1204
+#define IDC_STATIC_SCHEDULE_STATUS              1205
+#define IDC_CHECK_SCHEDULE_WATCHING             1206
+#define IDC_CHECK_SCHEDULE_PLANNING             1207
+#define IDC_CHECK_SCHEDULE_OTHER                1208
+#define IDC_CHECK_SCHEDULE_NOTLIST              1209
+#define IDC_CHECK_SCHEDULE_HIDEHAVE             1210
+#define IDC_EDIT_SCHEDULE_SEARCH                1211
+#define IDC_CHECK_SCHEDULE_TV                   1212
+#define IDC_CHECK_SCHEDULE_ONA                  1213
+#define IDC_CHECK_SCHEDULE_MOVIE                1214
+#define IDC_CHECK_SCHEDULE_SHORT                1215
+#define IDC_CHECK_SCHEDULE_PREMIERE             1216
+#define IDC_CHECK_SCHEDULE_HIDEAIRED            1217
+#define IDC_CHECK_SCHEDULE_JP                   1218
+#define IDC_CHECK_SCHEDULE_CN                   1219
+#define IDC_CHECK_SCHEDULE_KR                   1220
+#define IDC_CHECK_SCHEDULE_OTHERCC              1221
 #define IDC_LIST_ADVANCED_SETTINGS              1106
 #define IDC_LIST_EVENT                          1107
 #define IDC_LIST_FEED_FILTER_ANIME              1108

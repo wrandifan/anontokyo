@@ -28,11 +28,11 @@ LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
         BLOCK "0409FDE9"
         {
             VALUE "CompanyName", "erengy"
-            VALUE "FileDescription", "Taiga"
+            VALUE "FileDescription", "anontokyo"
             VALUE "FileVersion", TAIGA_VERSION_STRING
             VALUE "InternalName", "Taiga"
-            VALUE "OriginalFilename", "Taiga.exe"
-            VALUE "ProductName", "Taiga"
+            VALUE "OriginalFilename", "anontokyo.exe"
+            VALUE "ProductName", "anontokyo"
             VALUE "ProductVersion", TAIGA_VERSION_STRING
         }
     }

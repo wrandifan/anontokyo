@@ -18,6 +18,10 @@
 
 #include "track/scanner.h"
 
+#include <atomic>
+#include <memory>
+#include <thread>
+
 #include "base/file.h"
 #include "base/log.h"
 #include "base/string.h"
@@ -26,6 +30,7 @@
 #include "taiga/settings.h"
 #include "track/episode_util.h"
 #include "track/recognition.h"
+#include "ui/dlg/dlg_main.h"
 #include "ui/ui.h"
 
 namespace track {
@@ -132,6 +137,14 @@ bool Scanner::Search(const std::wstring& root) {
         return OnFile(result);
       }
   );
+}
+
+bool Scanner::Replay(const std::vector<base::FileSearchResult>& files) {
+  for (const auto& result : files) {
+    if (OnFile(result))
+      return true;
+  }
+  return false;
 }
 
 const std::wstring& Scanner::path_found() const {
@@ -250,8 +263,104 @@ void ScanAvailableEpisodesQuick() {
   ScanAvailableEpisodesQuick(anime::ID_UNKNOWN);
 }
 
+namespace {
+
+// A full quick scan lists every anime folder, which is slow on network
+// shares. Listing happens on a worker thread; recognition and updating the
+// anime items still happen on the UI thread, as before.
+struct QuickScanFolder {
+  int anime_id = anime::ID_UNKNOWN;
+  std::wstring folder;
+  std::vector<base::FileSearchResult> files;
+};
+
+struct QuickScanListing {
+  uint64_t min_file_size = 0;
+  std::vector<QuickScanFolder> folders;
+};
+
+std::atomic<bool> quick_scan_running{false};
+
+void StartQuickScanListing() {
+  if (quick_scan_running.exchange(true))
+    return;  // already running; the next timer tick will catch up
+
+  auto listing = std::make_unique<QuickScanListing>();
+  listing->min_file_size = taiga::settings.GetLibraryFileSizeThreshold();
+
+  for (auto it = anime::db.items.rbegin(); it != anime::db.items.rend(); ++it) {
+    const auto folder = it->second.GetFolder();
+    if (folder.empty())
+      continue;
+    QuickScanFolder entry;
+    entry.anime_id = it->second.GetId();
+    entry.folder = folder;
+    listing->folders.push_back(std::move(entry));
+  }
+
+  const HWND hwnd = ui::DlgMain.GetWindowHandle();
+
+  std::thread([listing = std::move(listing), hwnd]() mutable {
+    base::FileSearch search;
+    search.options.log_errors = false;
+    search.options.skip_directories = true;
+    search.options.skip_files = false;
+    search.options.skip_subdirectories = false;
+    search.options.min_file_size = listing->min_file_size;
+
+    for (auto& entry : listing->folders) {
+      if (!FolderExists(entry.folder))
+        continue;
+      auto& files = entry.files;
+      search.Search(entry.folder, nullptr,
+                    [&files](const base::FileSearchResult& result) {
+                      files.push_back(result);
+                      return false;
+                    });
+    }
+
+    auto* raw = listing.release();
+    if (!hwnd || !::PostMessage(hwnd, WM_TAIGA_QUICKSCAN, 0,
+                                reinterpret_cast<LPARAM>(raw))) {
+      delete raw;
+      quick_scan_running = false;
+    }
+  }).detach();
+}
+
+}  // namespace
+
+void OnQuickScanListed(void* data) {
+  using track::scanner;
+
+  std::unique_ptr<QuickScanListing> listing(
+      static_cast<QuickScanListing*>(data));
+  quick_scan_running = false;
+
+  for (const auto& entry : listing->folders) {
+    if (entry.files.empty())
+      continue;
+
+    scanner.set_anime_id(entry.anime_id);
+    scanner.set_episode_number(0);
+    scanner.options.min_file_size = listing->min_file_size;
+    scanner.options.skip_directories = true;
+    scanner.options.skip_files = false;
+    scanner.options.skip_subdirectories = false;
+
+    scanner.Replay(entry.files);
+  }
+
+  ui::OnScanAvailableEpisodesFinished();
+}
+
 void ScanAvailableEpisodesQuick(int anime_id) {
   using track::scanner;
+
+  if (anime_id == anime::ID_UNKNOWN) {
+    StartQuickScanListing();
+    return;
+  }
 
   for (auto it = anime::db.items.rbegin();
        it != anime::db.items.rend(); ++it) {

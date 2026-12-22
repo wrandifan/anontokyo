@@ -111,6 +111,13 @@ void History::ReadQueue(const XmlDocument& document) {
     #undef READ_ATTRIBUTE_STR
     #undef READ_ATTRIBUTE_INT
 
+    if (item.attribute(L"custom_lists").as_bool()) {
+      std::vector<std::wstring> custom_lists;
+      for (const auto node : item.children(L"custom_list"))
+        custom_lists.push_back(node.attribute(L"name").value());
+      queue_item.custom_lists = custom_lists;
+    }
+
     if (anime::db.Find(queue_item.anime_id)) {
       queue.Add(queue_item, false);
     } else {
@@ -162,6 +169,11 @@ bool History::Save() {
     #undef APPEND_ATTRIBUTE_DATE
     #undef APPEND_ATTRIBUTE_STR
     #undef APPEND_ATTRIBUTE
+    if (queue_item.custom_lists) {
+      node_item.append_attribute(L"custom_lists") = true;
+      for (const auto& name : *queue_item.custom_lists)
+        node_item.append_child(L"custom_list").append_attribute(L"name") = name.c_str();
+    }
   }
 
   const auto path = taiga::GetPath(taiga::Path::UserHistory);

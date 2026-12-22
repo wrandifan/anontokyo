@@ -38,8 +38,6 @@ std::wstring GetCurrentServiceSlug() {
 
 ServiceId GetServiceIdBySlug(const std::wstring& slug) {
   static const std::map<std::wstring, ServiceId> services{
-    {L"myanimelist", ServiceId::MyAnimeList},
-    {L"kitsu", ServiceId::Kitsu},
     {L"anilist", ServiceId::AniList},
   };
 
@@ -49,8 +47,6 @@ ServiceId GetServiceIdBySlug(const std::wstring& slug) {
 
 std::wstring GetServiceNameById(const ServiceId service_id) {
   switch (service_id) {
-    case ServiceId::MyAnimeList: return L"MyAnimeList";
-    case ServiceId::Kitsu: return L"Kitsu";
     case ServiceId::AniList: return L"AniList";
     default: return L"Taiga";
   }
@@ -58,8 +54,6 @@ std::wstring GetServiceNameById(const ServiceId service_id) {
 
 std::wstring GetServiceSlugById(const ServiceId service_id) {
   switch (service_id) {
-    case ServiceId::MyAnimeList: return L"myanimelist";
-    case ServiceId::Kitsu: return L"kitsu";
     case ServiceId::AniList: return L"anilist";
     default: return L"taiga";
   }

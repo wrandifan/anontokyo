@@ -20,6 +20,7 @@
 
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "base/file_search.h"
 #include "track/episode.h"
@@ -29,6 +30,9 @@ namespace track {
 class Scanner : public base::FileSearch {
 public:
   bool Search(const std::wstring& root);
+  // Processes files that were already listed (e.g. by a background thread),
+  // exactly like Search() would. Returns true if the search can stop.
+  bool Replay(const std::vector<base::FileSearchResult>& files);
 
   const std::wstring& path_found() const;
 
@@ -54,3 +58,5 @@ void ScanAvailableEpisodes(bool silent);
 void ScanAvailableEpisodes(bool silent, int anime_id, int episode_number);
 void ScanAvailableEpisodesQuick();
 void ScanAvailableEpisodesQuick(int anime_id);
+// Called on the UI thread when the background file listing is ready
+void OnQuickScanListed(void* listing);

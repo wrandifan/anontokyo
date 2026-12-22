@@ -35,6 +35,7 @@ enum class QueueSearch {
   DateEnd,
   Episode,
   Notes,
+  CustomLists,
   RewatchedTimes,
   Rewatching,
   Score,
@@ -61,6 +62,7 @@ struct QueueItem {
   std::optional<bool> enable_rewatching;
   std::optional<int> rewatched_times;
   std::optional<std::wstring> notes;
+  std::optional<std::vector<std::wstring>> custom_lists;
 };
 
 class Queue {

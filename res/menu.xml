@@ -25,25 +25,11 @@
 		<item name="Synchronize list&#9;Ctrl+S" action="Synchronize()"/>
 		<item type="separator"/>
 		<item name="AniList" sub="AniList"/>
-		<item name="Kitsu" sub="Kitsu"/>
-		<item name="MyAnimeList" sub="MyAnimeList"/>
 	</menu>
 	<!-- AniList -->
 	<menu name="AniList">
 		<item name="Go to my profile" action="AniListViewProfile()"/>
 		<item name="Go to my stats"   action="AniListViewStats()"/>
-	</menu>
-	<!-- Kitsu -->
-	<menu name="Kitsu">
-		<item name="Go to my feed"    action="KitsuViewFeed()"/>
-		<item name="Go to my library" action="KitsuViewLibrary()"/>
-		<item name="Go to my profile" action="KitsuViewProfile()"/>
-	</menu>
-	<!-- MyAnimeList -->
-	<menu name="MyAnimeList">
-		<item name="Go to my panel" 	action="MalViewPanel()"/>
-		<item name="Go to my profile" action="MalViewProfile()"/>
-		<item name="Go to my history" action="MalViewHistory()"/>
 	</menu>
 	<!-- Share -->
 	<menu name="Announce">
@@ -66,7 +52,6 @@
 	<!-- Export -->
 	<menu name="Export">
 		<item name="Export as Markdown..." action="ExportAsMarkdown"/>
-		<item name="Export as MyAnimeList XML..." action="ExportAsMalXml"/>
 	</menu>
 	<!-- External links -->
 	<menu name="ExternalLinks">
@@ -118,6 +103,7 @@
 		<item name="Search" sub="Search"/>
 		<item type="separator"/>
 		<item name="Edit" action="EditAll()"/>
+		<item name="Custom lists" sub="EditCustomLists"/>
 		<item name="&amp;Delete from list...&#9;Del" action="EditDelete()"/>
 		<item type="separator"/>
 		<item name="Open folder&#9;Ctrl+O" action="OpenFolder()"/>
@@ -138,6 +124,7 @@
 		<item name="Set sco&amp;re"          sub="EditScore"/>
 		<item name="Set &amp;status"         sub="EditStatus"/>
 		<item name="Set &amp;notes..."    action="EditNotes"/>
+		<item name="Custom lists"        sub="EditCustomLists"/>
 		<item type="separator"/>
 		<item name="In&amp;vert selection" action="InvertSelection"/>
 		<item type="separator"/>
@@ -170,6 +157,9 @@
 		<item name="(10) Masterpiece" action="EditScore(100)" radio="1"/>
 	</menu>
 	<!-- Status -->
+	<!-- Custom lists (filled in code) -->
+	<menu name="EditCustomLists">
+	</menu>
 	<menu name="EditStatus">
 		<item name="Currently watching" action="EditStatus(1)" radio="1"/>
 		<item name="Completed"          action="EditStatus(2)" radio="1"/>
@@ -183,8 +173,6 @@
 		<item name="AniDB"              action="URL(https://anidb.net/perl-bin/animedb.pl?show=animelist&amp;adb.search=%title%&amp;noalias=1&amp;do.update=update)"/>
 		<item name="AniList"            action="URL(https://anilist.co/search/anime?sort=SEARCH_MATCH&amp;search=%title%)"/>
 		<item name="Anime News Network" action="URL(https://www.animenewsnetwork.com/search?q=%title%)"/>
-		<item name="Kitsu"              action="URL(https://kitsu.io/anime?text=%title%)"/>
-		<item name="MyAnimeList"        action="URL(https://myanimelist.net/anime.php?q=%title%)"/>
 		<item name="Reddit"             action="URL(https://www.reddit.com/search?sort=new&amp;q=subreddit%3Aanime%20title%3A%title%%20episode%20discussion)"/>
 		<item name="Wikipedia"          action="URL(https://en.wikipedia.org/wiki/Special:Search?search=%title%)"/>
 		<item name="YouTube"            action="URL(https://www.youtube.com/results?search_query=%title%)"/>

@@ -66,6 +66,7 @@ public:
 public:
   PageSeriesInfo page_series_info;
   PageMyInfo page_my_info;
+  PageLocalInfo page_local_info;
 
 protected:
   int anime_id_;
