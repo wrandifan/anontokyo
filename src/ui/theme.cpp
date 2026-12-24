@@ -16,6 +16,7 @@
 ** along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+#include "ui/dark_mode.h"
 #include "ui/theme.h"
 
 #include "base/format.h"
@@ -110,7 +111,7 @@ void ThemeManager::CreateBrushes() {
   if (brush_background_.Get())
     return;
 
-  brush_background_.Set(CreateSolidBrush(GetSysColor(COLOR_WINDOW)));
+  brush_background_.Set(CreateSolidBrush(ui::dark::SysColor(COLOR_WINDOW)));
 }
 
 void ThemeManager::CreateFonts(HDC hdc) {

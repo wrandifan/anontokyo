@@ -18,6 +18,7 @@
 
 #include <windows/win/task_dialog.h>
 
+#include "ui/dark_mode.h"
 #include "base/base64.h"
 #include "base/file.h"
 #include "base/format.h"
@@ -34,6 +35,8 @@
 #include "track/media_stream.h"
 #include "track/monitor.h"
 #include "ui/dlg/dlg_settings.h"
+#include "ui/dlg/dlg_main.h"
+#include "ui/dlg/dlg_library.h"
 #include "ui/theme.h"
 #include "ui/translate.h"
 
@@ -199,6 +202,8 @@ void SettingsDialog::OnOK() {
       library_folders.push_back(folder);
     }
     taiga::settings.SetLibraryFolders(library_folders);
+    DlgMain.RefreshLibraryRows();
+    if (DlgLibrary.IsWindow()) DlgLibrary.SetRoot(DlgLibrary.GetRoot());
     taiga::settings.SetLibraryWatchFolders(page->IsDlgButtonChecked(IDC_CHECK_FOLDERS_WATCH));
     list.SetWindowHandle(nullptr);
   }
@@ -355,7 +360,7 @@ INT_PTR SettingsDialog::DialogProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM l
       HWND hwnd_static = reinterpret_cast<HWND>(lParam);
       if (hwnd_static == GetDlgItem(IDC_STATIC_TITLE)) {
         ::SetBkMode(hdc, TRANSPARENT);
-        ::SetTextColor(hdc, ::GetSysColor(COLOR_HIGHLIGHTTEXT));
+        ::SetTextColor(hdc, ui::dark::SysColor(COLOR_HIGHLIGHTTEXT));
         return reinterpret_cast<INT_PTR>(::GetSysColorBrush(COLOR_APPWORKSPACE));
       }
       break;

@@ -28,6 +28,16 @@ namespace organize {
 // What is stored for one video file. The group comes from the file name; for
 // .mkv files the resolution, codecs and subtitle tracks are read from the
 // container (the file name's tags are the fallback).
+// Episode numbers from 1 to `expected` that none of the files covers. `episode_fields` are the
+// LocalFile::episode strings ("12", "01-02", "12v2", "" ...). Files numbered above `expected`
+// mean the folder counts differently from AniList (continuous numbering across seasons), so the
+// check does not apply: `*numbering_differs` is set and the result is empty.
+std::vector<int> MissingEpisodes(const std::vector<std::wstring>& episode_fields, int expected,
+                                 bool* numbering_differs = nullptr);
+
+// {7,8,9,10,12} -> "7-10, 12"
+std::wstring FormatEpisodeRanges(const std::vector<int>& episodes);
+
 struct LocalFile {
   std::wstring path;
   std::wstring name;

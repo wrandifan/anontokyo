@@ -22,7 +22,10 @@
 
 #include <windows/win/dialog.h>
 
+#include <memory>
+
 #include "organize/local_files.h"
+#include "organize/songs.h"
 
 namespace ui {
 
@@ -31,6 +34,7 @@ enum class AnimePageType {
   SeriesInfo,
   MyInfo,
   LocalInfo,
+  Songs,
   NotRecognized,
 };
 
@@ -94,8 +98,29 @@ private:
   void FillFileList(const std::vector<organize::LocalFile>& files);
 
   std::vector<organize::LocalFile> files_;
-  bool columns_added_ = false;
+  std::vector<int> missing_;  // episodes not on disk, from the last scan
   bool files_dirty_ = true;
+};
+
+class PageSongsInfo : public PageBaseInfo {
+public:
+  ~PageSongsInfo();
+  BOOL OnCommand(WPARAM wParam, LPARAM lParam);
+  LRESULT OnNotify(int idCtrl, LPNMHDR pnmh);
+
+  void Refresh(int anime_id);  // marks the list stale; it loads when the tab is shown
+  void EnsureLoaded();
+
+private:
+  void Load(bool force);
+  void Fill();
+  void OpenSelected(bool video);
+
+  std::vector<organize::Song> songs_;
+  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+  bool dirty_ = true;
+  bool loading_ = false;
+  int loaded_id_ = 0;
 };
 
 }  // namespace ui

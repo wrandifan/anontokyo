@@ -38,6 +38,14 @@ bool IsFinishedAiring(const Item& item);
 int EstimateDuration(const Item& item);
 int EstimateLastAiredEpisodeNumber(const Item& item);
 
+// True when `path` is a library folder itself (or a folder above one). Such a path is never an
+// anime's folder: scanning it means scanning the whole library, and it is what a stray file in
+// the library root gets an anime linked to.
+bool IsLibraryRootFolder(const std::wstring& path);
+// Unlinks every anime whose folder is a library root. Returns how many were unlinked; they are
+// linked again by folder name on the next full scan.
+int ClearLibraryRootFolders();
+
 bool IsItemOldEnough(const Item& item);
 bool MetadataNeedsRefresh(const Item& item);
 

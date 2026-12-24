@@ -20,6 +20,8 @@
 // fix.py and dedupe.py
 
 #include <algorithm>
+#include <chrono>
+#include <map>
 #include <regex>
 #include <set>
 
@@ -244,6 +246,7 @@ void ProcessFolder(FixContext& c, const fs::path& files_root, const fs::path& cu
 
 Plan PlanFix(const Options& options, Matcher& matcher, ICatalog& folder_lookup,
              const Relations& relations) {
+  TakeInProgressFiles();
   Plan plan;
   for (const char* k : {"extra", "folder", "rename", "move", "unknown", "conflict", "unchanged", "left"})
     plan.counts[k] = 0;
@@ -326,6 +329,7 @@ Plan PlanFix(const Options& options, Matcher& matcher, ICatalog& folder_lookup,
     n.insert(0, n.size() < 5 ? 5 - n.size() : 0, L' ');
     plan.console.push_back(L"  " + n + L"  " + std::wstring(k, k + strlen(k)));
   }
+  NoteInProgress(plan);
   return plan;
 }
 
@@ -333,6 +337,7 @@ Plan PlanFix(const Options& options, Matcher& matcher, ICatalog& folder_lookup,
 // dedupe.py
 
 Plan PlanDedupe(const Options& options) {
+  TakeInProgressFiles();
   Plan plan;
   const auto& base = options.root;
   const bool apply = options.undo != nullptr;
@@ -344,7 +349,7 @@ Plan PlanDedupe(const Options& options) {
     return -1;
   };
 
-  struct Copy { std::wstring name, group; int version; };
+  struct Copy { std::wstring name, group; int version; fs::file_time_type mtime; };
 
   for (const auto& show : ListShows(base)) {
     const auto& folder = show.path;
@@ -358,15 +363,123 @@ Plan PlanDedupe(const Options& options) {
       const auto raw = ParseRaw(name);
       const auto version = !raw.version.empty() && std::all_of(raw.version.begin(), raw.version.end(), [](wchar_t ch) { return ch >= L'0' && ch <= L'9'; })
                                ? std::stoi(raw.version) : 1;
-      by_ep[*parsed.episode].push_back({name, ToLowerAscii(Strip(raw.group)), version});
+      by_ep[*parsed.episode].push_back({name, ToLowerAscii(Strip(raw.group)), version, e.last_write_time(ec)});
+    }
+
+    // A group is a "batch" in this folder when >= 3 of its videos were written within 30 minutes of
+    // each other (downloaded together); weekly releases are spread over weeks.
+    std::map<std::wstring, std::vector<fs::file_time_type>> times;
+    for (const auto& [ep, copies] : by_ep)
+      for (const auto& c : copies) times[c.group].push_back(c.mtime);
+    {  // videos already parked in Duplicates\ keep their write times, so they count too
+      std::error_code pec;
+      const auto pdir = folder / kDuplicatesFolder;
+      if (fs::is_directory(pdir, pec))
+        for (const auto& e : ListDir(pdir)) {
+          const auto n = e.path().filename().wstring();
+          if (e.is_regular_file(pec) && IsVideoExt(SplitExt(n).second) && !IsExtra(n))
+            times[ToLowerAscii(Strip(ParseRaw(n).group))].push_back(e.last_write_time(pec));
+        }
+    }
+    std::set<std::wstring> batch_groups;
+    for (auto& [group, v] : times) {
+      std::sort(v.begin(), v.end());
+      for (size_t i = 0; i + 2 < v.size(); ++i)
+        if (v[i + 2] - v[i] <= std::chrono::minutes(30)) { batch_groups.insert(group); break; }
+    }
+
+    // A batch copy that was parked by hand while a non-batch copy stayed: swap them back (batch always wins).
+    {
+      std::error_code dec;
+      const auto dup_dir = folder / kDuplicatesFolder;
+      if (fs::is_directory(dup_dir, dec)) {
+        const auto related_of = [&](const fs::path& dir, const std::wstring& video) {
+          std::vector<std::wstring> r{video};
+          const auto stem = SplitExt(video).first;
+          for (const auto& e : ListDir(dir)) {
+            const auto n = e.path().filename().wstring();
+            if (IsSubtitleExt(SplitExt(n).second) && VideoStem(n) == stem) r.push_back(n);
+          }
+          return r;
+        };
+        for (const auto& e : ListDir(dup_dir)) {
+          const auto name = e.path().filename().wstring();
+          if (!e.is_regular_file(dec) || !IsVideoExt(SplitExt(name).second) || IsExtra(name)) continue;
+          const auto parsed = ParseFilename(name, folder.wstring());
+          if (!parsed.episode || !*parsed.episode) continue;
+          const auto it = by_ep.find(*parsed.episode);
+          if (it == by_ep.end()) continue;
+          const auto parked_group = ToLowerAscii(Strip(ParseRaw(name).group));
+          if (!batch_groups.count(parked_group)) continue;
+          if (std::any_of(it->second.begin(), it->second.end(), [&](const Copy& k) { return batch_groups.count(k.group) != 0; })) continue;
+          // all kept copies are non-batch: bring this one back, park them
+          const auto label = RelPath(folder, base) + L"  E" + Num2(*parsed.episode);
+          plan.console.push_back(std::wstring(L"[") + (apply ? L"swapped" : L"would swap") + L"] " + label + L": batch copy back: " + name);
+          std::vector<std::pair<fs::path, fs::path>> pairs;
+          for (const auto& f : related_of(dup_dir, name)) pairs.push_back({dup_dir / f, folder / f});
+          for (const auto& k : it->second)
+            for (const auto& f : related_of(folder, k.name)) pairs.push_back({folder / f, dup_dir / f});
+          // park first, then restore, so names never collide
+          std::stable_sort(pairs.begin(), pairs.end(), [&](const auto& a, const auto& b) { return a.second.parent_path() == dup_dir && b.second.parent_path() != dup_dir; });
+          for (const auto& [src, dest] : pairs) {
+            std::error_code xec;
+            if (fs::exists(dest, xec)) { plan.console.push_back(L"   (skipped, exists: " + dest.filename().wstring() + L")"); continue; }
+            std::wstring error;
+            if (apply && !(options.undo->Append({src, dest}, &error) && MoveFileNoOverwrite(src, dest, &error))) {
+              plan.findings.push_back({"move-failed", src.wstring(), error, {}});
+              continue;
+            }
+            plan.items.push_back({{src, dest}, "duplicate"});
+          }
+          ++resolved;
+        }
+      }
+    }
+
+    // Durable marker: videos parked in Duplicates\ whose episode is kept from a batch group are listed
+    // as findings, so the user can go back later and match the release. Survives apply and rescans.
+    {
+      std::error_code dec;
+      const auto dup_dir = folder / kDuplicatesFolder;
+      if (fs::is_directory(dup_dir, dec)) {
+        for (const auto& e : ListDir(dup_dir)) {
+          const auto name = e.path().filename().wstring();
+          if (!e.is_regular_file(dec) || !IsVideoExt(SplitExt(name).second) || IsExtra(name)) continue;
+          const auto parsed = ParseFilename(name, folder.wstring());
+          if (!parsed.episode || !*parsed.episode) continue;
+          const auto it = by_ep.find(*parsed.episode);
+          if (it == by_ep.end()) continue;
+          const auto parked_group = ToLowerAscii(Strip(ParseRaw(name).group));
+          for (const auto& k : it->second)
+            if (batch_groups.count(k.group) && k.group != parked_group) {
+              plan.findings.push_back({"duplicate-batch", folder.wstring(),
+                                       L"E" + Num2(*parsed.episode) + L": kept batch copy, other release parked in Duplicates",
+                                       {k.name, std::wstring(kDuplicatesFolder) + L"\\" + name}});
+              break;
+            }
+        }
+      }
     }
 
     for (auto& [ep, copies] : by_ep) {
       if (copies.size() < 2) continue;
       const auto label = RelPath(folder, base) + L"  E" + Num2(ep);
+      const Copy* batch_keep = nullptr;
+      {
+        std::set<std::wstring> groups;
+        for (const auto& c : copies) groups.insert(c.group);
+        std::vector<const Copy*> from_batch;
+        std::set<std::wstring> batch_here;
+        for (const auto& c : copies)
+          if (batch_groups.count(c.group)) { from_batch.push_back(&c); batch_here.insert(c.group); }
+        if (batch_here.size() == 1 && groups.size() > 1) {
+          std::stable_sort(from_batch.begin(), from_batch.end(), [](const Copy* a, const Copy* b) { return a->version > b->version; });
+          if (from_batch.size() == 1 || from_batch[0]->version != from_batch[1]->version) batch_keep = from_batch[0];
+        }
+      }
       std::vector<int> ranks;
       for (const auto& c : copies) ranks.push_back(rank(c.group));
-      if (std::any_of(ranks.begin(), ranks.end(), [](int r) { return r < 0; })) {
+      if (!batch_keep && std::any_of(ranks.begin(), ranks.end(), [](int r) { return r < 0; })) {
         ++unresolved;
         plan.console.push_back(L"[unresolved: group not in preference list] " + label);
         std::vector<std::wstring> names;
@@ -376,7 +489,8 @@ Plan PlanDedupe(const Options& options) {
       }
       const int best = *std::min_element(ranks.begin(), ranks.end());
       std::vector<const Copy*> top;
-      for (size_t i = 0; i < copies.size(); ++i) if (ranks[i] == best) top.push_back(&copies[i]);
+      if (batch_keep) top.push_back(batch_keep);
+      else for (size_t i = 0; i < copies.size(); ++i) if (ranks[i] == best) top.push_back(&copies[i]);
       if (top.size() > 1) {
         std::stable_sort(top.begin(), top.end(), [](const Copy* a, const Copy* b) { return a->version > b->version; });
         if (top[0]->version == top[1]->version) {
@@ -423,6 +537,7 @@ Plan PlanDedupe(const Options& options) {
   plan.console.push_back(std::wstring(L"\n=== ") + (apply ? L"APPLIED" : L"dry run") + L": " + std::to_wstring(resolved) +
                          L" episode(s) resolved (" + std::to_wstring(moved) + L" video file(s) " +
                          (apply ? L"moved" : L"would move") + L"), " + std::to_wstring(unresolved) + L" left for you ===");
+  NoteInProgress(plan);
   return plan;
 }
 

@@ -39,7 +39,7 @@ public:
 
   void EnableInput(bool enable = true);
   void RefreshList();
-  void Search(std::wstring url, int anime_id);
+  void Search(std::wstring url, int anime_id, int episode = 0);  // episode > 0 adds it to the query
   void Search(std::wstring url, std::wstring title);
   void SetTimer(int ticks);
 
@@ -48,6 +48,7 @@ private:
   public:
     int last_checked_item;
   } list_;
+  bool show_hidden_ = false;  // also list the items the filters hide
   win::Rebar rebar_;
   win::Toolbar toolbar_;
 };

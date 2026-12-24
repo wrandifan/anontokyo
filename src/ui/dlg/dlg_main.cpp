@@ -18,6 +18,10 @@
 
 #include <windows/win/task_dialog.h>
 
+#include <windowsx.h>
+
+#include "ui/dark_mode.h"
+#include "taiga/path.h"
 #include "base/file.h"
 #include "base/process.h"
 #include "base/string.h"
@@ -33,6 +37,10 @@
 #include "taiga/app.h"
 #include "taiga/config.h"
 #include "taiga/resource.h"
+#include "base/format.h"
+#include "ui/tasks.h"
+#include "ui/hato.h"
+#include "organize/anilist_catalog.h"
 #include "taiga/script.h"
 #include "taiga/settings.h"
 #include "taiga/stats.h"
@@ -51,7 +59,11 @@
 #include "ui/dlg/dlg_review.h"
 #include "ui/dlg/dlg_organize.h"
 #include "ui/dlg/dlg_schedule.h"
+#include "ui/dlg/dlg_home.h"
+#include "ui/dlg/dlg_library.h"
+#include "ui/dlg/dlg_anime_page.h"
 #include "ui/dlg/dlg_main.h"
+#include "ui/avatar.h"
 #include "ui/dlg/dlg_search.h"
 #include "ui/dlg/dlg_season.h"
 #include "ui/dlg/dlg_settings.h"
@@ -74,6 +86,25 @@ MainDialog::MainDialog() {
   RegisterDlgClass(L"AnontokyoMainW");
 }
 
+// The sidebar tree scrolls with the wheel and keys, but never shows its own scroll bar: the bar used to
+// take 17 px from the icon-only rail and push the icons off centre.
+static LRESULT CALLBACK SidebarTreeProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR, DWORD_PTR) {
+  if (message == WM_NCCALCSIZE || message == WM_NCPAINT || message == WM_SIZE) {
+    LONG style = ::GetWindowLongW(hwnd, GWL_STYLE);
+    if (style & WS_VSCROLL) ::SetWindowLongW(hwnd, GWL_STYLE, style & ~WS_VSCROLL);
+  }
+  const LRESULT result = ::DefSubclassProc(hwnd, message, wparam, lparam);
+  if (message == WM_NCCALCSIZE || message == WM_SIZE || message == TVM_INSERTITEM || message == TVM_DELETEITEM ||
+      message == TVM_EXPAND || message == WM_MOUSEWHEEL || message == WM_VSCROLL) {
+    LONG style = ::GetWindowLongW(hwnd, GWL_STYLE);
+    if (style & WS_VSCROLL) {
+      ::ShowScrollBar(hwnd, SB_VERT, FALSE);
+      ::SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
+  }
+  return result;
+}
+
 BOOL MainDialog::OnInitDialog() {
   // Initialize window properties
   SetIconLarge(IDI_MAIN);
@@ -89,6 +120,13 @@ BOOL MainDialog::OnInitDialog() {
   CreateDialogControls();
 
   // Pipeline: organize new files by itself, if the user turned that on
+  // AniList asked us to slow down: show it in the task panel instead of waiting silently
+  organize::SetRateLimitNotifier([](int seconds) {
+    PostToUi([seconds]() {
+      if (seconds > 0) SetTask(L"anilist", L"AniList rate limit: waiting {} s before retrying"_format(seconds));
+      else EndTask(L"anilist");
+    });
+  });
   ui::StartAutomation();
 
   // Start process timer
@@ -108,12 +146,20 @@ BOOL MainDialog::OnInitDialog() {
   if (taiga::settings.GetSyncAutoOnStart()) {
     sync::Synchronize();
   }
-  if (taiga::settings.GetAppBehaviorScanAvailableEpisodes()) {
-    ScanAvailableEpisodesQuick();
+  // Shows linked to the library folder itself (a stray file in the root did that) make every scan
+  // list the whole library. Unlink them; one full scan links them again by folder name.
+  const int unlinked = anime::ClearLibraryRootFolders();
+  if (unlinked > 0) {
+    ui::ChangeStatusText(L"Re-linking {} anime that pointed at the library folder..."_format(unlinked));
+    ScanAvailableEpisodes(true);
+    ui::ClearStatusText();
+  } else {
+    // Link shows to their folders (cheap: folder names only), then count the episodes on disk
+    LinkLibraryFoldersAsync();
   }
 
   // Select default content page
-  navigation.SetCurrentPage(kSidebarItemAnimeList);
+  navigation.SetCurrentPage(kSidebarItemHome);
 
   // Display window
   InitWindowPosition();
@@ -174,12 +220,14 @@ void MainDialog::CreateDialogControls() {
   rcButton.right = rcButton.left + ScaleX(16);
   rcButton.bottom = rcButton.top + ScaleY(16);
   cancel_button.SetPosition(nullptr, rcButton);
+  LoadSidebarState();
   // Create treeview control
   treeview.Attach(GetDlgItem(IDC_TREE_MAIN));
-  treeview.SendMessage(TVM_SETBKCOLOR, 0, ::GetSysColor(COLOR_3DFACE));
+  treeview.SendMessage(TVM_SETBKCOLOR, 0, ui::dark::SysColor(COLOR_3DFACE));
   treeview.SetImageList(ui::Theme.GetImageList16().GetHandle());
-  treeview.SetItemHeight(ScaleY(20));
+  treeview.SetItemHeight(sidebar_collapsed_ ? ScaleY(26) : ScaleY(28));
   treeview.SetTheme();
+  ::SetWindowSubclass(treeview.GetWindowHandle(), SidebarTreeProc, 1, 0);
   if (taiga::settings.GetAppOptionHideSidebar()) {
     treeview.Hide();
   }
@@ -191,17 +239,26 @@ void MainDialog::CreateDialogControls() {
   statusbar.InsertPart(ui::kIcon16_Cross, 0, 0, ScaleX(32), nullptr, nullptr);
 
   // Insert treeview items
-  treeview.hti.push_back(treeview.InsertItem(L"Now Playing", ui::kIcon16_Play, kSidebarItemNowPlaying, nullptr));
-  treeview.hti.push_back(treeview.InsertItem(nullptr, -1, kSidebarItemSeparator1, nullptr));
+  // Now Playing has no row: the card at the bottom (and the menu) open it while something plays.
+  // The slots stay so that hti is indexed by the sidebar enum.
+  treeview.hti.push_back(nullptr);
+  treeview.hti.push_back(nullptr);
+  treeview.hti.push_back(treeview.InsertItem(L"Home", ui::kIcon16_Home, kSidebarItemHome, nullptr));
   treeview.hti.push_back(treeview.InsertItem(L"Anime List", ui::kIcon16_DocumentA, kSidebarItemAnimeList, nullptr));
   treeview.hti.push_back(treeview.InsertItem(L"History", ui::kIcon16_Clock, kSidebarItemHistory, nullptr));
   treeview.hti.push_back(treeview.InsertItem(L"Statistics", ui::kIcon16_Chart, kSidebarItemStats, nullptr));
   treeview.hti.push_back(treeview.InsertItem(L"Review", ui::kIcon16_Details, kSidebarItemReview, nullptr));
+  treeview.hti.push_back(treeview.InsertItem(L"Library", ui::kIcon16_Folder, kSidebarItemLibrary, nullptr));
   treeview.hti.push_back(treeview.InsertItem(nullptr, -1, kSidebarItemSeparator2, nullptr));
   treeview.hti.push_back(treeview.InsertItem(L"Search", ui::kIcon16_Search, kSidebarItemSearch, nullptr));
-  treeview.hti.push_back(treeview.InsertItem(L"Seasons", ui::kIcon16_Calendar, kSidebarItemSeasons, nullptr));
+  treeview.hti.push_back(nullptr);  // Seasons is the other half of the Library page (no row of its own)
   treeview.hti.push_back(treeview.InsertItem(L"Schedule", ui::kIcon16_Clock, kSidebarItemSchedule, nullptr));
   treeview.hti.push_back(treeview.InsertItem(L"Torrents", ui::kIcon16_Feed, kSidebarItemFeeds, nullptr));
+  treeview.hti.push_back(treeview.InsertItem(nullptr, -1, kSidebarItemSeparator3, nullptr));
+  treeview.hti.push_back(treeview.InsertItem(L"Sync list", ui::kIcon16_Refresh, kSidebarActionSync, nullptr));
+  treeview.hti.push_back(treeview.InsertItem(L"Library folders", ui::kIcon16_Folder, kSidebarActionFolders, nullptr));
+  treeview.hti.push_back(treeview.InsertItem(L"Settings", ui::kIcon16_Settings, kSidebarActionSettings, nullptr));
+  RefreshLibraryRows();
   if (library::queue.GetItemCount() > 0) {
     treeview.RefreshHistoryCounter();
   }
@@ -223,10 +280,8 @@ void MainDialog::CreateDialogControls() {
   toolbar_main.InsertButton(1, 0, 0, 0, BTNS_SEP, 0, nullptr, nullptr);
   toolbar_main.InsertButton(2, ui::kIcon24_Folders, kToolbarButtonFolders,
                             fsState, fsStyle2, 2, nullptr, L"Library folders");
-  toolbar_main.InsertButton(3, ui::kIcon24_Tools, kToolbarButtonTools,
-                            fsState, fsStyle2, 3, nullptr, L"External links");
-  toolbar_main.InsertButton(4, 0, 0, 0, BTNS_SEP, 0, nullptr, nullptr);
-  toolbar_main.InsertButton(5, ui::kIcon24_Settings, kToolbarButtonSettings,
+  toolbar_main.InsertButton(3, 0, 0, 0, BTNS_SEP, 0, nullptr, nullptr);
+  toolbar_main.InsertButton(4, ui::kIcon24_Settings, kToolbarButtonSettings,
                             fsState, fsStyle1, 5, nullptr, L"Change program settings");
 #ifdef _DEBUG
   toolbar_main.InsertButton(6, 0, 0, 0, BTNS_SEP, 0, nullptr, nullptr);
@@ -238,15 +293,11 @@ void MainDialog::CreateDialogControls() {
   UINT fMask = RBBIM_CHILD | RBBIM_CHILDSIZE | RBBIM_HEADERSIZE | RBBIM_SIZE | RBBIM_STYLE;
   UINT fStyle = RBBS_NOGRIPPER;
   rebar.InsertBand(toolbar_menu.GetWindowHandle(),
-    GetSystemMetrics(SM_CXSCREEN),
+    ScaleX(300),
     -2, 0, 0, 0, 0, 0,
     HIWORD(toolbar_menu.GetButtonSize()),
     fMask, fStyle);
-  rebar.InsertBand(toolbar_main.GetWindowHandle(),
-    GetSystemMetrics(SM_CXSCREEN),
-    kControlMargin - 2, 0, 0, 0, 0, 0,
-    HIWORD(toolbar_main.GetButtonSize()) + 2,
-    fMask, fStyle | RBBS_BREAK);
+  toolbar_main.Hide();  // Sync, folders and settings are rows at the bottom of the sidebar now
   rebar.InsertBand(toolbar_search.GetWindowHandle(),
     0, kControlMargin, 0, rcEditWindow.Width() + kControlMargin, 0, 0, 0,
     HIWORD(toolbar_search.GetButtonSize()),
@@ -300,6 +351,30 @@ INT_PTR MainDialog::DialogProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lPara
     return TRUE;
 
   switch (uMsg) {
+    case WM_MOUSEMOVE: {
+      static bool tracking = false;
+      if (!tracking) {
+        TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, hwnd, 0};
+        ::TrackMouseEvent(&track);
+        tracking = true;
+      }
+      RECT strip = rect_header_;
+      ::InvalidateRect(hwnd, &strip, FALSE);
+      tracking = tracking && (lParam == lParam);
+      break;
+    }
+    case WM_MOUSELEAVE: {
+      RECT strip = rect_header_;
+      ::InvalidateRect(hwnd, &strip, FALSE);
+      break;
+    }
+    case WM_LBUTTONUP: {
+      const POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+      if (OnSidebarHeaderClick(pt)) return TRUE;
+      if (OnNowPlayingCardClick(pt)) return TRUE;
+      break;
+    }
+
     // Log off / Shutdown
     case WM_ENDSESSION: {
       OnDestroy();
@@ -556,12 +631,20 @@ BOOL MainDialog::PreTranslateMessage(MSG* pMsg) {
       // Ignoring the low-order word of wParam to avoid falling into an infinite
       // message-forwarding loop
       pMsg->wParam = MAKEWPARAM(0, HIWORD(pMsg->wParam));
+      if (DlgAnimePage.IsOpen())
+        return ::SendMessageW(DlgAnimePage.GetWindowHandle(), pMsg->message, pMsg->wParam, pMsg->lParam);
       switch (navigation.GetCurrentPage()) {
         case kSidebarItemAnimeList:
           return DlgAnimeList.SendMessage(
             pMsg->message, pMsg->wParam, pMsg->lParam);
         case kSidebarItemHistory:
           return DlgHistory.SendMessage(
+            pMsg->message, pMsg->wParam, pMsg->lParam);
+        case kSidebarItemLibrary:
+          return DlgLibrary.SendMessage(
+            pMsg->message, pMsg->wParam, pMsg->lParam);
+        case kSidebarItemHome:
+          return DlgHome.SendMessage(
             pMsg->message, pMsg->wParam, pMsg->lParam);
         case kSidebarItemSchedule:
           return DlgSchedule.SendMessage(
@@ -696,10 +779,288 @@ void MainDialog::OnPaint(HDC hdc, LPPAINTSTRUCT lpps) {
     win::Rect rect;
 
     rect.Copy(rect_sidebar_);
-    dc.FillRect(rect, ::GetSysColor(COLOR_3DFACE));
+    dc.FillRect(rect, ui::dark::SysColor(COLOR_3DFACE));
 
     rect.left = rect.right - 1;
-    dc.FillRect(rect, ::GetSysColor(COLOR_ACTIVEBORDER));
+    dc.FillRect(rect, ui::dark::SysColor(COLOR_ACTIVEBORDER));
+    PaintSidebarHeader(hdc);
+    if (card_anime_id_ > 0 && !sidebar_collapsed_) PaintNowPlayingCard(hdc);
+  }
+}
+
+// The strip at the top of the sidebar: collapse button, account, settings.
+void MainDialog::PaintSidebarHeader(HDC hdc) {
+  const bool dark = ui::dark::Enabled();
+  const COLORREF ink = ui::dark::SysColor(COLOR_WINDOWTEXT), dim = ui::dark::SysColor(COLOR_GRAYTEXT);
+  const COLORREF accent = ui::dark::Accent();
+  const COLORREF hover = dark ? RGB(52, 52, 54) : RGB(224, 226, 230);
+  POINT cursor;
+  ::GetCursorPos(&cursor);
+  ::ScreenToClient(GetWindowHandle(), &cursor);
+  const auto hot = [&](const win::Rect& r) { return ::PtInRect(&r, cursor) != 0; };
+  const auto fill = [&](const win::Rect& r, COLORREF color, int radius, bool ellipse = false) {
+    const HBRUSH brush = ::CreateSolidBrush(color);
+    const HGDIOBJ ob = ::SelectObject(hdc, brush);
+    const HGDIOBJ op = ::SelectObject(hdc, ::GetStockObject(NULL_PEN));
+    if (ellipse) ::Ellipse(hdc, r.left, r.top, r.right + 1, r.bottom + 1);
+    else ::RoundRect(hdc, r.left, r.top, r.right + 1, r.bottom + 1, radius, radius);
+    ::SelectObject(hdc, op);
+    ::SelectObject(hdc, ob);
+    ::DeleteObject(brush);
+  };
+  static HFONT font = nullptr, symbols = nullptr;
+  if (!font) {
+    const int dpi = ::GetDeviceCaps(hdc, LOGPIXELSY);
+    font = ::CreateFontW(-MulDiv(9, dpi, 72), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                         CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    symbols = ::CreateFontW(-MulDiv(12, dpi, 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                            CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe MDL2 Assets");
+  }
+  ::SetBkMode(hdc, TRANSPARENT);
+  // Collapse / expand button and settings button (Segoe MDL2 Assets glyphs)
+  const auto glyph_button = [&](const win::Rect& r, const wchar_t* glyph) {
+    if (hot(r)) fill(r, hover, ScaleX(8));
+    RECT t = r;
+    ::SelectObject(hdc, symbols);
+    ::SetTextColor(hdc, ink);
+    ::DrawTextW(hdc, glyph, -1, &t, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+  };
+  glyph_button(rect_toggle_, L"\uE700");  // hamburger
+  glyph_button(rect_gear_, L"\uE713");    // settings
+  // Account: avatar (or the first letter), name, and sync state, in one clickable card
+  std::wstring name = taiga::GetCurrentUserDisplayName();
+  const bool signed_in = !name.empty();
+  if (!signed_in) name = L"Sign in";
+  if (hot(rect_account_)) fill(rect_account_, hover, ScaleX(10));
+  const int badge = sidebar_collapsed_ ? ScaleX(38) : std::min<int>(rect_account_.Height() - ScaleY(10), ScaleX(38));
+  win::Rect circle;
+  const int cx = sidebar_collapsed_ ? rect_account_.left + (rect_account_.Width() - badge) / 2 : rect_account_.left + ScaleX(6);
+  const int cy = rect_account_.top + (rect_account_.Height() - badge) / 2;
+  circle.Set(cx, cy, cx + badge, cy + badge);
+  if (const auto avatar = signed_in ? ui::GetAvatar() : nullptr) {
+    const HRGN clip = ::CreateEllipticRgn(circle.left, circle.top, circle.right + 1, circle.bottom + 1);
+    ::SelectClipRgn(hdc, clip);
+    ::SetStretchBltMode(hdc, HALFTONE);
+    ::SetBrushOrgEx(hdc, 0, 0, nullptr);
+    ::StretchBlt(hdc, circle.left, circle.top, badge, badge, avatar->dc.Get(), 0, 0, avatar->rect.Width(),
+                 avatar->rect.Height(), SRCCOPY);
+    ::SelectClipRgn(hdc, nullptr);
+    ::DeleteObject(clip);
+    // a soft edge: a ring in the sidebar colour over the clipped border
+    const HPEN ring = ::CreatePen(PS_SOLID, 2, ui::dark::SysColor(COLOR_3DFACE));
+    const HGDIOBJ op = ::SelectObject(hdc, ring);
+    const HGDIOBJ ob = ::SelectObject(hdc, ::GetStockObject(NULL_BRUSH));
+    ::Ellipse(hdc, circle.left, circle.top, circle.right + 2, circle.bottom + 2);
+    ::SelectObject(hdc, ob);
+    ::SelectObject(hdc, op);
+    ::DeleteObject(ring);
+  } else {
+    fill(circle, signed_in ? accent : (dark ? RGB(80, 80, 84) : RGB(190, 192, 198)), 0, true);
+    RECT letter = circle;
+    ::SelectObject(hdc, font);
+    ::SetTextColor(hdc, RGB(255, 255, 255));
+    const std::wstring initial = std::wstring(1, static_cast<wchar_t>(::towupper(name[0])));
+    ::DrawTextW(hdc, initial.c_str(), -1, &letter, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+  }
+  // Sync state dot on the avatar's corner: green = synced, amber = changes waiting, grey = signed out
+  const int pending = library::queue.GetItemCount();
+  const COLORREF dot_color = !signed_in ? RGB(116, 127, 141) : (pending > 0 ? RGB(250, 166, 26) : RGB(67, 181, 129));
+  const int dot = ScaleX(11);
+  win::Rect dot_rect;
+  dot_rect.Set(circle.right - dot + ScaleX(2), circle.bottom - dot + ScaleY(2), circle.right + ScaleX(2), circle.bottom + ScaleY(2));
+  {
+    const HBRUSH edge = ::CreateSolidBrush(ui::dark::SysColor(COLOR_3DFACE));
+    const HBRUSH body = ::CreateSolidBrush(dot_color);
+    const HGDIOBJ op = ::SelectObject(hdc, ::GetStockObject(NULL_PEN));
+    HGDIOBJ ob = ::SelectObject(hdc, edge);
+    ::Ellipse(hdc, dot_rect.left - 2, dot_rect.top - 2, dot_rect.right + 3, dot_rect.bottom + 3);
+    ::SelectObject(hdc, body);
+    ::Ellipse(hdc, dot_rect.left, dot_rect.top, dot_rect.right + 1, dot_rect.bottom + 1);
+    ::SelectObject(hdc, ob);
+    ::SelectObject(hdc, op);
+    ::DeleteObject(edge);
+    ::DeleteObject(body);
+  }
+  if (!sidebar_collapsed_) {
+    static HFONT small_font = nullptr;
+    if (!small_font) {
+      const int dpi = ::GetDeviceCaps(hdc, LOGPIXELSY);
+      small_font = ::CreateFontW(-MulDiv(8, dpi, 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                                 CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    }
+    const int tx = circle.right + ScaleX(9), mid = rect_account_.top + rect_account_.Height() / 2;
+    RECT line1{tx, mid - ScaleY(17), rect_account_.right - ScaleX(4), mid + ScaleY(1)};
+    RECT line2{tx, mid + ScaleY(1), rect_account_.right - ScaleX(4), mid + ScaleY(17)};
+    ::SelectObject(hdc, font);
+    ::SetTextColor(hdc, signed_in ? ink : dim);
+    ::DrawTextW(hdc, name.c_str(), -1, &line1, DT_LEFT | DT_BOTTOM | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    std::wstring state = !signed_in ? L"Sign in" : (pending > 0 ? L"{} to sync"_format(pending) : L"Synced");
+    ::SelectObject(hdc, small_font);
+    ::SetTextColor(hdc, dim);
+    ::DrawTextW(hdc, state.c_str(), -1, &line2, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+  }
+}
+
+bool MainDialog::OnSidebarHeaderClick(POINT pt) {
+  if (::PtInRect(&rect_toggle_, pt)) {
+    SetSidebarCollapsed(!sidebar_collapsed_);
+    return true;
+  }
+  if (::PtInRect(&rect_gear_, pt)) {
+    ShowDialog(ui::Dialog::Settings);
+    return true;
+  }
+  if (::PtInRect(&rect_account_, pt)) {  // sign in / account lives with the services settings
+    ShowDlgSettings(ui::kSettingsSectionServices, ui::kSettingsPageServicesMain);
+    return true;
+  }
+  return false;
+}
+
+void MainDialog::LoadSidebarState() {
+  std::string text;
+  if (ReadFromFile(taiga::GetPath(taiga::Path::Data) + L"sidebar.txt", text))
+    sidebar_collapsed_ = text.find('1') != std::string::npos;
+}
+
+void MainDialog::SetSidebarCollapsed(bool collapsed) {
+  sidebar_collapsed_ = collapsed;
+  treeview.SetItemHeight(collapsed ? ScaleY(26) : ScaleY(28));
+  SaveToFile(collapsed ? "1" : "0", taiga::GetPath(taiga::Path::Data) + L"sidebar.txt");
+  UpdateControlPositions();
+  ::InvalidateRect(GetWindowHandle(), nullptr, TRUE);
+  ::InvalidateRect(treeview.GetWindowHandle(), nullptr, TRUE);
+}
+
+// The card under the sidebar while an episode is playing: cover, title, episode, and two buttons.
+void MainDialog::PaintNowPlayingCard(HDC hdc) {
+  const auto item = anime::db.Find(card_anime_id_);
+  if (!item || rect_card_.Width() <= 0) return;
+  const bool dark = ui::dark::Enabled();
+  static HFONT font = nullptr, bold = nullptr, small_font = nullptr;
+  if (!font) {
+    const int dpi = ::GetDeviceCaps(hdc, LOGPIXELSY);
+    const auto make = [dpi](int pt, int weight) {
+      return ::CreateFontW(-MulDiv(pt, dpi, 72), 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                           OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    };
+    font = make(9, FW_NORMAL);
+    bold = make(9, FW_SEMIBOLD);
+    small_font = make(8, FW_NORMAL);
+  }
+  const COLORREF panel = dark ? RGB(46, 46, 48) : RGB(232, 234, 238);
+  const COLORREF ink = ui::dark::SysColor(COLOR_WINDOWTEXT), dim = ui::dark::SysColor(COLOR_GRAYTEXT);
+  const COLORREF accent = dark ? RGB(77, 163, 255) : RGB(0, 95, 184);
+
+  const HBRUSH brush = ::CreateSolidBrush(panel);
+  const HGDIOBJ old_brush = ::SelectObject(hdc, brush);
+  const HGDIOBJ old_pen = ::SelectObject(hdc, ::GetStockObject(NULL_PEN));
+  RECT card = rect_card_;
+  ::RoundRect(hdc, card.left, card.top, card.right + 1, card.bottom + 1, ScaleX(10), ScaleY(10));
+  ::SelectObject(hdc, old_pen);
+  ::SelectObject(hdc, old_brush);
+  ::DeleteObject(brush);
+
+  const int pad = ScaleX(8);
+  const int cover_h = card.bottom - card.top - 2 * pad;
+  const int cover_w = cover_h * 7 / 10;
+  RECT cover{card.left + pad, card.top + pad, card.left + pad + cover_w, card.top + pad + cover_h};
+  if (const auto image = ui::image_db.GetImage(card_anime_id_)) {
+    ::SetStretchBltMode(hdc, HALFTONE);
+    ::StretchBlt(hdc, cover.left, cover.top, cover_w, cover_h, image->dc.Get(), 0, 0, image->rect.Width(),
+                 image->rect.Height(), SRCCOPY);
+  } else {
+    const HBRUSH b = ::CreateSolidBrush(dark ? RGB(62, 62, 66) : RGB(206, 208, 212));
+    ::FillRect(hdc, &cover, b);
+    ::DeleteObject(b);
+    ui::image_db.Load(card_anime_id_, true);
+  }
+
+  ::SetBkMode(hdc, TRANSPARENT);
+  const int tx = cover.right + pad;
+  RECT line{tx, card.top + pad, card.right - pad, card.top + pad + ScaleY(14)};
+  ::SelectObject(hdc, small_font);
+  ::SetTextColor(hdc, accent);
+  ::DrawTextW(hdc, L"NOW PLAYING", -1, &line, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
+
+  RECT title{tx, line.bottom, card.right - pad, line.bottom + ScaleY(34)};
+  ::SelectObject(hdc, bold);
+  ::SetTextColor(hdc, ink);
+  const auto name = anime::GetPreferredTitle(*item);
+  ::DrawTextW(hdc, name.c_str(), -1, &title, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+  std::wstring episode = L"Episode " + anime::GetEpisodeRange(CurrentEpisode);
+  if (item->GetEpisodeCount() > 1) episode += L" / " + std::to_wstring(item->GetEpisodeCount());
+  RECT ep{tx, title.bottom, card.right - pad, title.bottom + ScaleY(16)};
+  ::SelectObject(hdc, font);
+  ::SetTextColor(hdc, dim);
+  ::DrawTextW(hdc, episode.c_str(), -1, &ep, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+  // Two small buttons: next episode, details
+  const int bw = (card.right - pad - tx - ScaleX(4)) / 2, bh = ScaleY(20);
+  rect_card_next_.Set(tx, card.bottom - pad - bh, tx + bw, card.bottom - pad);
+  rect_card_info_.Set(tx + bw + ScaleX(4), card.bottom - pad - bh, card.right - pad, card.bottom - pad);
+  const auto pill = [&](const win::Rect& r, const wchar_t* text) {
+    const HBRUSH b = ::CreateSolidBrush(dark ? RGB(66, 66, 70) : RGB(214, 217, 223));
+    const HGDIOBJ ob = ::SelectObject(hdc, b);
+    const HGDIOBJ op = ::SelectObject(hdc, ::GetStockObject(NULL_PEN));
+    ::RoundRect(hdc, r.left, r.top, r.right + 1, r.bottom + 1, ScaleX(8), ScaleY(8));
+    ::SelectObject(hdc, op);
+    ::SelectObject(hdc, ob);
+    ::DeleteObject(b);
+    RECT t = r;
+    ::SetTextColor(hdc, ink);
+    ::SelectObject(hdc, small_font);
+    ::DrawTextW(hdc, text, -1, &t, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+  };
+  pill(rect_card_next_, L"Next \u25B8");
+  pill(rect_card_info_, L"Info");
+}
+
+bool MainDialog::OnNowPlayingCardClick(POINT pt) {
+  if (card_anime_id_ <= 0 || !::PtInRect(&rect_card_, pt)) return false;
+  if (::PtInRect(&rect_card_next_, pt)) track::PlayNextEpisode(card_anime_id_);
+  else DlgAnimePage.Open(card_anime_id_);
+  return true;
+}
+
+// Shows the card while a known anime is playing, hides it otherwise.
+void MainDialog::UpdateNowPlayingCard() {
+  int id = 0;
+  if (CurrentEpisode.anime_id > 0 && anime::db.Find(CurrentEpisode.anime_id) &&
+      track::media_players.play_status != track::recognition::PlayStatus::Stopped)
+    id = CurrentEpisode.anime_id;
+  if (id > 0 && navigation.GetCurrentPage() == kSidebarItemNowPlaying) {  // a new episode while looking at Now Playing
+    static int shown_id = 0, shown_episode = 0;
+    const int episode = std::max(1, anime::GetEpisodeHigh(CurrentEpisode));
+    if (shown_id != id || shown_episode != episode || !DlgAnimePage.IsOpen()) {
+      shown_id = id;
+      shown_episode = episode;
+      DlgNowPlaying.Hide();
+      DlgAnimePage.Open(id, episode);
+    }
+  }
+  if (id == card_anime_id_) return;
+  card_anime_id_ = id;
+  UpdateControlPositions();
+  ::InvalidateRect(GetWindowHandle(), nullptr, TRUE);
+}
+
+void MainDialog::RunSidebarAction(int item) {
+  switch (item) {
+    case kSidebarActionSync:
+      sync::Synchronize();
+      break;
+    case kSidebarActionSettings:
+      ShowDialog(ui::Dialog::Settings);
+      break;
+    case kSidebarActionFolders: {
+      POINT pt;
+      ::GetCursorPos(&pt);
+      ui::Menus.UpdateAll();
+      ExecuteCommand(ui::Menus.Show(GetWindowHandle(), pt.x, pt.y, L"Folders"));
+      break;
+    }
   }
 }
 
@@ -817,11 +1178,39 @@ void MainDialog::UpdateControlPositions(const SIZE* size) {
   rect_client.bottom -= rcStatus.Height();
 
   // Set sidebar
-  rect_sidebar_.Set(0, rect_client.top, ScaleX(140), rect_client.bottom);
+  rect_sidebar_.Set(0, rect_client.top, sidebar_collapsed_ ? ScaleX(58) : ScaleX(220), rect_client.bottom);
   // Resize treeview
   if (treeview.IsVisible()) {
     win::Rect rect_tree(rect_sidebar_);
     rect_tree.Inflate(-ScaleX(kControlMargin), -ScaleY(kControlMargin));
+    // Header: collapse button, account and settings (side by side, or stacked in the icon-only rail)
+    {
+      const int b = ScaleX(30), pad = ScaleX(8), top = rect_sidebar_.top + ScaleY(6), h = ScaleY(48);
+      if (sidebar_collapsed_) {
+        const int x = rect_sidebar_.left + (rect_sidebar_.Width() - b) / 2;
+        const int aw = ScaleX(46), ah = ScaleY(46);
+        rect_toggle_.Set(x, top, x + b, top + b);
+        const int ax = rect_sidebar_.left + (rect_sidebar_.Width() - aw) / 2;
+        rect_account_.Set(ax, top + b + ScaleY(4), ax + aw, top + b + ScaleY(4) + ah);
+        rect_gear_.Set(x, rect_account_.bottom + ScaleY(4), x + b, rect_account_.bottom + ScaleY(4) + b);
+        rect_header_.Set(rect_sidebar_.left, rect_sidebar_.top, rect_sidebar_.right, rect_gear_.bottom + ScaleY(6));
+      } else {
+        const int by = top + (h - b) / 2;
+        rect_toggle_.Set(rect_sidebar_.left + pad, by, rect_sidebar_.left + pad + b, by + b);
+        rect_gear_.Set(rect_sidebar_.right - pad - b, by, rect_sidebar_.right - pad, by + b);
+        rect_account_.Set(rect_toggle_.right + ScaleX(4), top, rect_gear_.left - ScaleX(4), top + h);
+        rect_header_.Set(rect_sidebar_.left, rect_sidebar_.top, rect_sidebar_.right, top + h + ScaleY(6));
+      }
+      rect_tree.top = rect_header_.bottom;
+    }
+    if (card_anime_id_ > 0 && !sidebar_collapsed_) {  // the now playing card sits under the list of pages
+      const int card_h = ScaleY(112);
+      rect_card_.Set(rect_sidebar_.left + ScaleX(8), rect_sidebar_.bottom - card_h - ScaleY(8),
+                     rect_sidebar_.right - ScaleX(8), rect_sidebar_.bottom - ScaleY(8));
+      rect_tree.bottom = rect_card_.top - ScaleY(6);
+    } else {
+      rect_card_.Set(0, 0, 0, 0);
+    }
     treeview.SetPosition(nullptr, rect_tree);
   }
 
@@ -837,6 +1226,9 @@ void MainDialog::UpdateControlPositions(const SIZE* size) {
   DlgHistory.SetPosition(nullptr, rect_content_);
   DlgReview.SetPosition(nullptr, rect_content_);
   DlgSchedule.SetPosition(nullptr, rect_content_);
+  DlgHome.SetPosition(nullptr, rect_content_);
+  DlgLibrary.SetPosition(nullptr, rect_content_);
+  DlgAnimePage.SetPosition(rect_content_);
   DlgNowPlaying.SetPosition(nullptr, rect_content_);
   DlgSearch.SetPosition(nullptr, rect_content_);
   DlgSeason.SetPosition(nullptr, rect_content_);
@@ -880,6 +1272,34 @@ void MainDialog::UpdateStatusTimer() {
     statusbar.SetPartWidth(1, 0);
     statusbar.SetPartWidth(2, 0);
   }
+}
+
+// One child row per library folder under "Library" (only when there is more than one).
+void MainDialog::RefreshLibraryRows() {
+  if (treeview.hti.size() <= static_cast<size_t>(kSidebarItemLibrary)) return;
+  const HTREEITEM parent = treeview.hti[kSidebarItemLibrary];
+  while (const HTREEITEM child = treeview.GetNextItem(parent, TVGN_CHILD)) treeview.DeleteItem(child);
+  treeview.library_hti.clear();
+  const auto folders = taiga::settings.GetLibraryFolders();
+  if (folders.size() > 1) {
+    std::vector<std::wstring> names;
+    for (const auto& f : folders) {
+      auto name = std::filesystem::path(f).filename().wstring();
+      if (name.empty()) name = f;
+      names.push_back(name);
+    }
+    for (size_t i = 0; i < folders.size(); ++i) {
+      const bool duplicate = std::count(names.begin(), names.end(), names[i]) > 1;
+      treeview.library_hti.push_back(treeview.InsertItem(duplicate ? folders[i].c_str() : names[i].c_str(), ui::kIcon16_Folder,
+                                                         kLibraryFolderRow + static_cast<int>(i), parent));
+    }
+    treeview.Expand(parent, true);
+  }
+  ::InvalidateRect(treeview.GetWindowHandle(), nullptr, TRUE);
+}
+
+void MainDialog::SelectLibraryRoot(int index) {
+  if (index >= 0 && index < static_cast<int>(treeview.library_hti.size())) treeview.SelectItem(treeview.library_hti[index]);
 }
 
 void MainDialog::UpdateTip() {
@@ -930,6 +1350,7 @@ void MainDialog::UpdateTitle() {
   }
 
   SetText(title);
+  UpdateNowPlayingCard();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -960,6 +1381,8 @@ void MainDialog::Navigation::SetCurrentPage(int page, bool add_to_history) {
     DISPLAY_PAGE(kSidebarItemStats, DlgStats, IDD_STATS);
     DISPLAY_PAGE(kSidebarItemReview, DlgReview, IDD_REVIEW);
     DISPLAY_PAGE(kSidebarItemSchedule, DlgSchedule, IDD_SCHEDULE);
+    DISPLAY_PAGE(kSidebarItemHome, DlgHome, IDD_HOME);
+    DISPLAY_PAGE(kSidebarItemLibrary, DlgLibrary, IDD_LIBRARY);
     DISPLAY_PAGE(kSidebarItemSearch, DlgSearch, IDD_SEARCH);
     DISPLAY_PAGE(kSidebarItemSeasons, DlgSeason, IDD_SEASON);
     DISPLAY_PAGE(kSidebarItemFeeds, DlgTorrent, IDD_TORRENT);
@@ -972,39 +1395,90 @@ void MainDialog::Navigation::SetCurrentPage(int page, bool add_to_history) {
   if (current_page_ != kSidebarItemStats) DlgStats.Hide();
   if (current_page_ != kSidebarItemReview) DlgReview.Hide();
   if (current_page_ != kSidebarItemSchedule) DlgSchedule.Hide();
+  if (current_page_ != kSidebarItemHome) DlgHome.Hide();
+  if (current_page_ != kSidebarItemLibrary) DlgLibrary.Hide();
+  DlgAnimePage.Close();
+  // Now Playing is the anime page of what is playing (the old details view only when it is not recognized)
+  if (current_page_ == kSidebarItemNowPlaying && CurrentEpisode.anime_id > 0 && anime::db.Find(CurrentEpisode.anime_id)) {
+    DlgNowPlaying.Hide();
+    DlgAnimePage.Open(CurrentEpisode.anime_id, std::max(1, anime::GetEpisodeHigh(CurrentEpisode)));
+  }
   if (current_page_ != kSidebarItemSearch) DlgSearch.Hide();
   if (current_page_ != kSidebarItemSeasons) DlgSeason.Hide();
   if (current_page_ != kSidebarItemFeeds) DlgTorrent.Hide();
 
-  parent->treeview.SelectItem(parent->treeview.hti.at(current_page_));
+  if (current_page_ == kSidebarItemLibrary && DlgLibrary.GetRoot() >= 0 &&
+      DlgLibrary.GetRoot() < static_cast<int>(parent->treeview.library_hti.size()))
+    parent->treeview.SelectItem(parent->treeview.library_hti[DlgLibrary.GetRoot()]);
+  else {
+    HTREEITEM row = parent->treeview.hti.at(current_page_);
+    if (!row && current_page_ == kSidebarItemSeasons) row = parent->treeview.hti.at(kSidebarItemLibrary);
+    if (row) parent->treeview.SelectItem(row);
+  }
 
   ui::Menus.UpdateView();
   Refresh(add_to_history);
 }
 
+MainDialog::Navigation::State MainDialog::Navigation::Capture() const {
+  State state;
+  state.page = current_page_;
+  if (DlgAnimePage.IsOpen()) {
+    state.anime_id = DlgAnimePage.GetId();
+    state.anime_tab = DlgAnimePage.GetTab();
+  }
+  if (current_page_ == kSidebarItemLibrary) {
+    state.library_root = DlgLibrary.GetRoot();
+    state.library_path = DlgLibrary.GetPath();
+  }
+  return state;
+}
+
+void MainDialog::Navigation::Restore(const State& state) {
+  restoring_ = true;
+  if (state.page != current_page_) {
+    SetCurrentPage(state.page, false);  // also closes the anime page
+  } else if (state.anime_id == 0 && DlgAnimePage.IsOpen()) {
+    DlgAnimePage.Close();
+  }
+  if (state.page == kSidebarItemLibrary)
+    DlgLibrary.RestoreState(state.library_root, state.library_path);
+  if (state.anime_id > 0)
+    DlgAnimePage.Open(state.anime_id, 0, state.anime_tab);
+  restoring_ = false;
+}
+
 void MainDialog::Navigation::GoBack() {
   if (index_ > 0) {
-    index_--;
-    SetCurrentPage(items_.at(index_), false);
+    --index_;
+    Restore(states_.at(index_));
   }
 }
 
 void MainDialog::Navigation::GoForward() {
-  if (index_ < static_cast<int>(items_.size()) - 1) {
-    index_++;
-    SetCurrentPage(items_.at(index_), false);
+  if (index_ + 1 < static_cast<int>(states_.size())) {
+    ++index_;
+    Restore(states_.at(index_));
   }
 }
 
-void MainDialog::Navigation::Refresh(bool add_to_history) {
-  if (add_to_history) {
-    auto it = std::find(items_.begin(), items_.end(), current_page_);
-    if (it != items_.end())
-      items_.erase(it);
+void MainDialog::Navigation::Record() {
+  if (restoring_ || paused_ > 0 || current_page_ < 0) return;
+  const auto state = Capture();
+  if (index_ >= 0 && index_ < static_cast<int>(states_.size()) && states_[index_] == state) return;
+  states_.resize(index_ + 1);  // a new step drops what was ahead
+  states_.push_back(state);
+  if (states_.size() > 60) states_.erase(states_.begin());
+  index_ = static_cast<int>(states_.size()) - 1;
+}
 
-    items_.push_back(current_page_);
-    index_ = items_.size() - 1;
-  }
+void MainDialog::Navigation::UpdateCurrent() {
+  if (restoring_ || paused_ > 0 || index_ < 0 || index_ >= static_cast<int>(states_.size())) return;
+  states_[index_] = Capture();
+}
+
+void MainDialog::Navigation::Refresh(bool add_to_history) {
+  if (add_to_history) Record();
 }
 
 void MainDialog::Navigation::RefreshSearchText(int previous_page) {
@@ -1016,6 +1490,8 @@ void MainDialog::Navigation::RefreshSearchText(int previous_page) {
       cue_text = L"Filter list or search " + sync::GetCurrentServiceName();
       break;
     case kSidebarItemNowPlaying:
+    case kSidebarItemHome:
+    case kSidebarItemLibrary:
     case kSidebarItemHistory:
     case kSidebarItemStats:
     case kSidebarItemReview:

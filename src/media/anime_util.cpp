@@ -17,6 +17,8 @@
 */
 
 #include <algorithm>
+#include <map>
+#include <mutex>
 
 #include <nstd/algorithm.hpp>
 
@@ -411,6 +413,52 @@ void GetUpcomingTitles(std::vector<int>& anime_ids) {
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+
+namespace {
+
+std::wstring FolderKey(const std::wstring& path) {
+  auto key = GetNormalizedPath(GetFinalPath(path));
+  while (key.size() > 3 && (key.back() == L'\\' || key.back() == L'/')) key.pop_back();
+  for (auto& ch : key) ch = static_cast<wchar_t>(::towlower(ch));
+  return key;
+}
+
+}  // namespace
+
+bool IsLibraryRootFolder(const std::wstring& path) {
+  if (path.empty()) return false;
+  static std::mutex mutex;
+  static std::map<std::wstring, bool> cache;  // looking a path up touches the (network) drive
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    const auto it = cache.find(path);
+    if (it != cache.end()) return it->second;
+  }
+  const auto key = FolderKey(path);
+  bool root = false;
+  for (const auto& library_folder : taiga::settings.GetLibraryFolders()) {
+    const auto library_key = FolderKey(library_folder);
+    if (library_key == key || StartsWith(library_key, key + L"\\")) {
+      root = true;
+      break;
+    }
+  }
+  std::lock_guard<std::mutex> lock(mutex);
+  cache[path] = root;
+  return root;
+}
+
+int ClearLibraryRootFolders() {
+  int cleared = 0;
+  for (const auto& [id, folder] : taiga::settings.GetAnimeFolders()) {
+    if (IsLibraryRootFolder(folder)) {
+      taiga::settings.SetAnimeFolder(id, L"");
+      ++cleared;
+    }
+  }
+  if (cleared) taiga::settings.Save();
+  return cleared;
+}
 
 bool IsInsideLibraryFolders(const std::wstring& path) {
   for (auto library_folder : taiga::settings.GetLibraryFolders()) {

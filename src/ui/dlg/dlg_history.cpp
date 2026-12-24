@@ -16,6 +16,7 @@
 ** along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+#include "ui/dark_mode.h"
 #include "base/format.h"
 #include "base/gfx.h"
 #include "base/log.h"
@@ -103,7 +104,7 @@ LRESULT HistoryDialog::OnNotify(int idCtrl, LPNMHDR pnmh) {
           case CDDS_ITEMPREPAINT:
             // Alternate background color
             if (pCD->nmcd.dwItemSpec % 2)
-              pCD->clrTextBk = ChangeColorBrightness(GetSysColor(COLOR_WINDOW), -0.03f);
+              pCD->clrTextBk = ChangeColorBrightness(ui::dark::SysColor(COLOR_WINDOW), -0.03f);
             return CDRF_DODEFAULT;
         }
         break;

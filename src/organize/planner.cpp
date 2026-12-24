@@ -18,11 +18,17 @@
 */
 
 #include "organize/planner.h"
+#include "organize/deluge.h"
 
 #include <algorithm>
 #include <cwctype>
+#include <atomic>
+#include <chrono>
 #include <regex>
+#include <set>
 #include <sstream>
+
+#include <windows.h>
 
 #include "organize/internal.h"
 #include "organize/parse.h"
@@ -74,10 +80,89 @@ std::wstring RelPath(const fs::path& path, const fs::path& base) {
 
 std::wstring Key(const fs::path& p) { return PathKey(p); }
 
+}  // namespace detail
+
+// Says in the plan's log that files still being downloaded were left alone.
+void NoteInProgress(Plan& plan) {
+  const auto skipped = TakeInProgressFiles();
+  if (const auto problem = DelugeLastError(); !problem.empty()) {
+    const auto note = L"Deluge could not be checked (" + problem + L"); only the file-age checks were used";
+    plan.console.push_back(note);
+    plan.log.push_back(note);
+  }
+  if (skipped.empty()) return;
+  plan.counts["downloading"] = static_cast<int>(skipped.size());
+  const auto line = std::to_wstring(skipped.size()) + L" file(s) are still being downloaded and were left alone: " + skipped.front() +
+                    (skipped.size() > 1 ? L", ..." : L"");
+  plan.console.push_back(line);
+  plan.log.push_back(line);
+}
+
+namespace detail {
+
+}  // namespace detail
+
+namespace {
+
+std::atomic<int> g_download_idle_seconds{0};
+thread_local std::vector<std::wstring> t_in_progress;  // names ListDir kept back on this thread
+
+// Is another program writing to this file right now? (it cannot be opened while denying writers)
+bool IsOpenForWriting(const fs::path& file) {
+  HANDLE handle = ::CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (handle == INVALID_HANDLE_VALUE) return ::GetLastError() == ERROR_SHARING_VIOLATION;
+  ::CloseHandle(handle);
+  return false;
+}
+
+}  // namespace
+
+void SetDownloadGuard(int idle_seconds) { g_download_idle_seconds = idle_seconds < 0 ? 0 : idle_seconds; }
+
+std::vector<std::wstring> TakeInProgressFiles() {
+  auto out = std::move(t_in_progress);
+  t_in_progress.clear();
+  return out;
+}
+
+namespace detail {
+
 std::vector<fs::directory_entry> ListDir(const fs::path& dir) {
   std::vector<fs::directory_entry> out;
   std::error_code ec;
   for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) out.push_back(*it);
+
+  const int idle = g_download_idle_seconds.load();
+  if (idle <= 0 && !DelugeEnabled()) return out;
+
+  // Keep back files that are still being downloaded
+  std::set<std::wstring> names;
+  for (const auto& e : out) names.insert(ToLowerAscii(e.path().filename().wstring()));
+  const auto now = fs::file_time_type::clock::now();
+  out.erase(std::remove_if(out.begin(), out.end(), [&](const fs::directory_entry& e) {
+    std::error_code fec;
+    if (!e.is_regular_file(fec)) return false;
+    const auto name = e.path().filename().wstring();
+    const auto ext = SplitExt(name).second;
+    if (!IsVideoExt(ext) && !IsSubtitleExt(ext)) return false;
+    bool downloading = DelugeEnabled() && IsInUnfinishedTorrent(e.path());
+    if (idle > 0)
+    for (const wchar_t* control : {L".aria2", L".part", L".!qb", L".bc!", L".!ut", L".crdownload"})
+      if (names.count(ToLowerAscii(name) + control)) downloading = true;
+    if (!downloading && idle > 0) {
+      const auto age = now - e.last_write_time(fec);  // positive: written that long ago
+      if (!fec) {
+        const auto zero = std::chrono::seconds(0);
+        if (age >= zero && age < std::chrono::seconds(idle)) downloading = true;
+        // a little ahead of our clock is the NAS's clock being off; far ahead is not a download
+        else if (age < zero && age > -std::chrono::minutes(2)) downloading = true;
+        if (!downloading && age < std::chrono::hours(72) && IsOpenForWriting(e.path())) downloading = true;
+      }
+    }
+    if (downloading) t_in_progress.push_back(name);
+    return downloading;
+  }), out.end());
   return out;
 }
 
@@ -257,6 +342,7 @@ void ReportDuplicates(Plan& plan, const std::vector<std::pair<fs::path, std::set
 // organize.py
 
 Plan PlanOrganize(const Options& options, Matcher& matcher, const Relations& relations) {
+  TakeInProgressFiles();  // start counting from here
   Plan plan;
   MoveSink sink(plan, options.undo);
   const auto& root = options.root;
@@ -395,6 +481,7 @@ Plan PlanOrganize(const Options& options, Matcher& matcher, const Relations& rel
       Say(plan, std::wstring(options.undo ? L"Moving: " : L"[dry run] Would move: ") + file + L" \u2192 " + dest_path.wstring());
   }
   ReportDuplicates(plan, touched, clashes);
+  NoteInProgress(plan);
   return plan;
 }
 

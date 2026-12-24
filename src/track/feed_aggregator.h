@@ -63,6 +63,12 @@ public:
   bool Download(const FeedItem* feed_item);
 
   void HandleFeedCheck(Feed& feed, const std::string& data, bool automatic);
+  // How the last check went (for the status line): pages read, items kept, items hidden by the filters
+  struct CheckSummary {
+    int pages = 0;
+    int total = 0;
+    int hidden = 0;
+  } last_check;
   void HandleFeedDownload(Feed& feed, const std::string& data);
   void HandleFeedDownloadError(Feed& feed);
   bool ValidateFeedDownload(const hypr::Response& http_response);
@@ -76,6 +82,12 @@ private:
   void HandleFeedDownloadOpen(FeedItem& feed_item, const std::wstring& file);
   bool IsMagnetLink(const FeedItem& feed_item) const;
 
+  // nyaa's RSS is one page of the newest uploads, most of which the filters hide. When too few are left
+  // the next pages are read too (up to a few), so the list is not mostly empty.
+  void ContinueFeedCheck(Feed& feed, std::vector<std::string> pages, bool automatic);
+  void FinishFeedCheck(Feed& feed, const std::vector<std::string>& pages, bool automatic);
+
+  std::wstring check_source_;
   std::vector<std::wstring> download_queue_;
   Feed feed_;
 };

@@ -275,6 +275,10 @@ TEST_CASE("Dedupe: preference order, unlisted groups and versions") {
   Touch(show / L"[ASW] Show - 03v2 [1080p].mkv");
   Touch(show / L"[ASW] Show - 03 [1080p].mkv");                  // higher version wins
 
+  // spread the write times over days, like weekly releases (same-minute files would look like a batch)
+  int day = 0;
+  for (const auto& e : fs::directory_iterator(show)) fs::last_write_time(e.path(), fs::file_time_type::clock::now() - std::chrono::hours(24 * ++day));
+
   const auto plan = PlanDedupe(OptionsFor(root));
   std::set<std::wstring> moved;
   for (const auto& item : plan.items) moved.insert(item.move.from.filename().wstring());
@@ -283,6 +287,23 @@ TEST_CASE("Dedupe: preference order, unlisted groups and versions") {
   for (const auto& item : plan.items) CHECK(item.move.to.parent_path().filename() == L"Duplicates");
   REQUIRE(plan.findings.size() == 1);
   CHECK(plan.findings[0].kind == "duplicate-unresolved");
+}
+
+TEST_CASE("Dedupe: a batch copy is always kept and the weekly copy is parked and marked") {
+  TempDir tmp;
+  const auto root = tmp.path / L"anime";
+  const auto show = root / L"2023" / L"Fall" / L"Show";
+  int day = 0;
+  for (int ep = 1; ep <= 3; ++ep) {
+    const auto weekly = show / (L"[ASW] Show - 0" + std::to_wstring(ep) + L" [1080p].mkv");
+    Touch(weekly);
+    fs::last_write_time(weekly, fs::file_time_type::clock::now() - std::chrono::hours(24 * (++day) * 7));
+    Touch(show / (L"[Judas] Show - 0" + std::to_wstring(ep) + L".mkv"));  // all written within seconds
+  }
+  const auto plan = PlanDedupe(OptionsFor(root));
+  REQUIRE(plan.items.size() == 3);
+  for (const auto& item : plan.items) CHECK(item.move.from.filename().wstring().rfind(L"[ASW]", 0) == 0);
+  CHECK(plan.findings.empty());
 }
 
 TEST_CASE("Fix: show folder is renamed to AniList's romaji title and files get the standard name") {

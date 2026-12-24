@@ -22,6 +22,7 @@
 #include <windows.h>
 
 #include <fstream>
+#include <mutex>
 #include <set>
 #include <sstream>
 
@@ -32,6 +33,16 @@ namespace fs = std::filesystem;
 namespace organize {
 
 namespace {
+
+std::mutex g_sources_mutex;
+std::set<fs::path> g_sources;  // folders that files were moved out of
+bool g_prune_enabled = true;
+
+void RememberSource(const fs::path& dir) {
+  if (dir.empty()) return;
+  std::lock_guard<std::mutex> lock(g_sources_mutex);
+  g_sources.insert(dir);
+}
 
 std::wstring ErrorText(DWORD code) {
   wchar_t* buffer = nullptr;
@@ -203,6 +214,7 @@ bool MoveFileNoOverwrite(const fs::path& from, const fs::path& to,
     SetError(error, ErrorText(GetLastError()));
     return false;
   }
+  RememberSource(from.parent_path());
   return true;
 }
 
@@ -258,6 +270,20 @@ UndoResult UndoMoves(const fs::path& log_file) {
     }
   }
   return result;
+}
+
+void SetPruneEmptyFolders(bool enabled) { g_prune_enabled = enabled; }
+
+size_t PruneMovedSources(const fs::path& stop_at) {
+  std::set<fs::path> sources;
+  {
+    std::lock_guard<std::mutex> lock(g_sources_mutex);
+    sources.swap(g_sources);
+  }
+  size_t removed = 0;
+  if (!g_prune_enabled) return removed;
+  for (const auto& dir : sources) removed += PruneEmptyFolders(dir, stop_at);
+  return removed;
 }
 
 size_t PruneEmptyFolders(fs::path dir, const fs::path& stop_at) {

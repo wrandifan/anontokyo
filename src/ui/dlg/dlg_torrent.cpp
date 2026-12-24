@@ -18,6 +18,7 @@
 
 #include <algorithm>
 
+#include "ui/dark_mode.h"
 #include "base/file.h"
 #include "base/format.h"
 #include "base/gfx.h"
@@ -68,6 +69,7 @@ BOOL TorrentDialog::OnInitDialog() {
                          LVS_EX_FULLROWSELECT | LVS_EX_INFOTIP | LVS_EX_LABELTIP);
   list_.SetImageList(ui::Theme.GetImageList16().GetHandle());
   list_.SetTheme();
+  ui::dark::Reapply(list_.GetWindowHandle());  // SetTheme put the light style back
 
   // Insert list columns
   list_.InsertColumn(kColumnAnimeTitle,  ScaleX(240), ScaleX(240), LVCFMT_LEFT,  L"Anime title");
@@ -99,10 +101,12 @@ BOOL TorrentDialog::OnInitDialog() {
   toolbar_.InsertButton(3, ui::kIcon16_Cross,    102, fsState, fsStyle, 0, L"Discard all", NULL);
   toolbar_.InsertButton(4, 0, 0, 0, BTNS_SEP, NULL, NULL, NULL);
   // Same switch as "Enable torrent filters" in Settings > Torrents > Filters
+  // (not check buttons: a pressed button is drawn light in dark mode; the icon and the text show the state)
   toolbar_.InsertButton(5, taiga::settings.GetTorrentFilterEnabled() ? ui::kIcon16_FunnelTick : ui::kIcon16_FunnelCross, 104,
-                        fsState | (taiga::settings.GetTorrentFilterEnabled() ? TBSTATE_PRESSED : 0),
-                        fsStyle | BTNS_CHECK, 0, L"Filters", L"Enable torrent filters (applies when torrents are checked)");
-  toolbar_.InsertButton(6, ui::kIcon16_Settings, 103, fsState, fsStyle, 0, L"Settings", NULL);
+                        fsState, fsStyle, 0, L"Filters", L"Enable torrent filters (applies when torrents are checked)");
+  toolbar_.InsertButton(6, ui::kIcon16_Search, 105, fsState, fsStyle, 0, L"Show hidden",
+                        L"Also list the torrents your filters hide");
+  toolbar_.InsertButton(7, ui::kIcon16_Settings, 103, fsState, fsStyle, 0, L"Settings", NULL);
 
   // Create rebar
   rebar_.Attach(GetDlgItem(IDC_REBAR_TORRENT));
@@ -177,9 +181,15 @@ BOOL TorrentDialog::OnCommand(WPARAM wParam, LPARAM lParam) {
       const bool enable = !taiga::settings.GetTorrentFilterEnabled();
       taiga::settings.SetTorrentFilterEnabled(enable);
       taiga::settings.Save();
-      toolbar_.PressButton(104, enable);
       toolbar_.SetButtonImage(toolbar_.GetButtonIndex(104), enable ? ui::kIcon16_FunnelTick : ui::kIcon16_FunnelCross);
       ChangeStatusText(enable ? L"Torrent filters are on." : L"Torrent filters are off.");
+      return TRUE;
+    }
+    // Show / hide the items the filters hide
+    case 105: {
+      show_hidden_ = !show_hidden_;
+      toolbar_.SetButtonText(toolbar_.GetButtonIndex(105), show_hidden_ ? L"Hide hidden" : L"Show hidden");
+      RefreshList();
       return TRUE;
     }
     // Settings
@@ -381,7 +391,7 @@ LRESULT TorrentDialog::OnNotify(int idCtrl, LPNMHDR pnmh) {
           case CDDS_ITEMPREPAINT:
             // Alternate background color
             if ((pCD->nmcd.dwItemSpec % 2) && !list_.IsGroupViewEnabled())
-              pCD->clrTextBk = ChangeColorBrightness(GetSysColor(COLOR_WINDOW), -0.03f);
+              pCD->clrTextBk = ChangeColorBrightness(ui::dark::SysColor(COLOR_WINDOW), -0.03f);
             return CDRF_NOTIFYSUBITEMDRAW;
 
           case CDDS_ITEMPREPAINT | CDDS_SUBITEM: {
@@ -393,21 +403,22 @@ LRESULT TorrentDialog::OnNotify(int idCtrl, LPNMHDR pnmh) {
                   case track::FeedItemState::DiscardedNormal:
                   case track::FeedItemState::DiscardedInactive:
                   case track::FeedItemState::DiscardedHidden:
-                    pCD->clrTextBk = ui::kColorLightRed;
+                    pCD->clrTextBk = ui::dark::Adapt(ui::kColorLightRed);
                     break;
                   case track::FeedItemState::Selected:
-                    pCD->clrTextBk = ui::kColorLightGreen;
+                    pCD->clrTextBk = ui::dark::Adapt(ui::kColorLightGreen);
                     break;
                   default:
-                    pCD->clrTextBk = GetSysColor(COLOR_WINDOW);
+                    pCD->clrTextBk = ui::dark::SysColor(COLOR_WINDOW);
                     break;
                 }
               }
               // Change text color
-              if (feed_item->state == track::FeedItemState::DiscardedInactive) {
-                pCD->clrText = GetSysColor(COLOR_GRAYTEXT);
+              if (feed_item->state == track::FeedItemState::DiscardedInactive ||
+                  feed_item->state == track::FeedItemState::DiscardedHidden) {
+                pCD->clrText = ui::dark::SysColor(COLOR_GRAYTEXT);
               } else if (feed_item->episode_data.new_episode) {
-                pCD->clrText = GetSysColor(pCD->iSubItem == 1 ? COLOR_HIGHLIGHT : COLOR_WINDOWTEXT);
+                pCD->clrText = ui::dark::SysColor(pCD->iSubItem == 1 ? COLOR_HIGHLIGHT : COLOR_WINDOWTEXT);
               }
             }
             return CDRF_NOTIFYPOSTPAINT;
@@ -460,7 +471,7 @@ void TorrentDialog::RefreshList() {
   // Add items
   for (auto it = feed.items.begin(); it != feed.items.end(); ++it) {
     // Skip item if it was discarded and hidden
-    if (it->state == track::FeedItemState::DiscardedHidden)
+    if (it->state == track::FeedItemState::DiscardedHidden && !show_hidden_)
       continue;
 
     std::wstring title, number, video;
@@ -514,12 +525,13 @@ void TorrentDialog::RefreshList() {
   list_.SetColumnWidth(kColumnReleaseDate, LVSCW_AUTOSIZE_USEHEADER);
 
   // Redraw
+  ui::dark::Reapply(list_.GetWindowHandle());
   list_.SetRedraw(TRUE);
   list_.RedrawWindow(nullptr, nullptr,
                      RDW_ERASE | RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN);
 }
 
-void TorrentDialog::Search(std::wstring url, int anime_id) {
+void TorrentDialog::Search(std::wstring url, int anime_id, int episode) {
   auto anime_item = anime::db.Find(anime_id);
 
   if (!anime_item)
@@ -532,6 +544,9 @@ void TorrentDialog::Search(std::wstring url, int anime_id) {
       title = synonyms.front();
     }
   }
+
+  if (episode > 0)
+    title += L" {:02}"_format(episode);
 
   Search(url, title);
 }

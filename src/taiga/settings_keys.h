@@ -61,6 +61,7 @@ enum class AppSettingKey {
   AppConnectionNoRevoke,
   AppConnectionReuseActive,
   AppInterfaceTheme,
+  AppInterfaceDarkMode,
   AppInterfaceExternalLinks,
 
   // Recognition

@@ -583,6 +583,9 @@ bool Item::SetEpisodeAvailability(int number, bool available,
 }
 
 void Item::SetFolder(const std::wstring& folder) {
+  // The library folder itself is never an anime's folder (see IsLibraryRootFolder)
+  if (!folder.empty() && IsLibraryRootFolder(folder))
+    return;
   taiga::settings.SetAnimeFolder(GetId(), folder);
 }
 

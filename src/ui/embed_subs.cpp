@@ -18,6 +18,7 @@
 */
 
 #include "ui/embed_subs.h"
+#include "organize/operation_lock.h"
 
 #include <windows.h>
 
@@ -271,6 +272,12 @@ void EmbedSubtitles(const std::vector<organize::LocalFile>& files, std::function
     return;
   }
 
+  auto token = organize::OperationToken::TryAcquire(L"Embed subtitles");
+  if (!token) {
+    busy = false;
+    ::MessageBox(owner, (L"Another operation is running (" + organize::OperationToken::Holder() + L"). Try again when it is done.").c_str(), title, MB_OK | MB_ICONINFORMATION);
+    return finish();
+  }
   uint64_t largest = 0;
   for (const auto& item : *items) largest = std::max(largest, item.size);
   std::wstring text = L"Embed the Japanese subtitle into {} video(s)?\n\n"_format(items->size());
@@ -284,7 +291,7 @@ void EmbedSubtitles(const std::vector<organize::LocalFile>& files, std::function
     return finish();
   }
 
-  std::thread([items, owner, title, finish]() {
+  std::thread([items, owner, title, finish, token = std::move(token)]() mutable {
     auto entries = std::make_shared<std::vector<Entry>>();
     auto failures = std::make_shared<std::vector<std::wstring>>();
     for (size_t i = 0; i < items->size(); ++i) {

@@ -42,6 +42,8 @@
 #include "organize/internal.h"
 #include "organize/local_files.h"
 #include "organize/mover.h"
+#include "organize/operation_lock.h"
+#include "organize/parse.h"
 #include "organize/relations.h"
 #include "organize/text.h"
 #include "taiga/path.h"
@@ -592,10 +594,156 @@ void ReviewDialog::Decide() {
 // Lets the user pick which copy of a duplicate episode stays. The others (and
 // the subtitle files that share their name) move to <show>\Duplicates\, with
 // an undo log in data\undo.
+// Several duplicate rows selected: pick one rule (a release group, the largest file, or the copy
+// with Japanese subtitles) and apply it to every selected row at once, with a single confirmation
+// and a single undo log. Rows the rule does not decide are left in the list.
+static bool IsKeepable(const organize::Finding& f) { return f.kind == "duplicate-unresolved" || f.kind == "duplicate"; }
+
+void ReviewDialog::KeepMany(const std::vector<int>& indexes) {
+  namespace fs = std::filesystem;
+  const auto lower = [](std::wstring s) { for (auto& ch : s) ch = static_cast<wchar_t>(::towlower(ch)); return s; };
+  const auto group_of = [&](const std::wstring& name) { return lower(organize::ParseRaw(name).group); };
+
+  std::map<std::wstring, std::wstring> groups;  // lowercase -> as written
+  for (const int i : indexes)
+    for (const auto& name : findings_[i].details) {
+      const auto g = group_of(name);
+      if (!g.empty()) groups.emplace(g, organize::ParseRaw(name).group);
+    }
+
+  std::vector<std::wstring> group_keys;
+  HMENU menu = ::CreatePopupMenu();
+  ::AppendMenu(menu, MF_STRING | MF_GRAYED, 0, (L"Keep, for the " + ToWstr(static_cast<int>(indexes.size())) + L" selected rows:").c_str());
+  for (const auto& [key, shown] : groups) {
+    group_keys.push_back(key);
+    std::wstring label = L"The [" + shown + L"] copy";
+    for (size_t pos = 0; (pos = label.find(L'&', pos)) != std::wstring::npos; pos += 2) label.insert(pos, 1, L'&');
+    ::AppendMenu(menu, MF_STRING, 10 + group_keys.size() - 1, label.c_str());
+  }
+  ::AppendMenu(menu, MF_SEPARATOR, 0, nullptr);
+  ::AppendMenu(menu, MF_STRING, 1, L"The largest file");
+  ::AppendMenu(menu, MF_STRING, 2, L"The copy with Japanese subtitles (else the largest)");
+  RECT rect;
+  ::GetWindowRect(GetDlgItem(IDC_BUTTON_REVIEW_KEEP), &rect);
+  const int choice = ::TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, rect.left, rect.bottom, 0,
+                                      GetWindowHandle(), nullptr);
+  ::DestroyMenu(menu);
+  if (choice < 1) return;
+
+  struct Decision { int index; std::wstring keep; std::vector<std::wstring> aside; };
+  std::vector<Decision> decisions;
+  std::vector<organize::Move> moves;
+  int undecided = 0;
+  for (const int i : indexes) {
+    const fs::path folder = findings_[i].path;
+    std::vector<std::wstring> names;
+    for (const auto& name : findings_[i].details) {
+      std::error_code ec;
+      if (fs::is_regular_file(folder / name, ec)) names.push_back(name);
+    }
+    if (names.size() < 2) { ++undecided; continue; }
+    const auto size_of = [&](const std::wstring& n) { std::error_code ec; const auto sz = fs::file_size(folder / n, ec); return ec ? 0ull : static_cast<unsigned long long>(sz); };
+    const auto has_ja = [&](const std::wstring& n) { const auto it = japanese_.find((folder / n).wstring()); return it != japanese_.end() && it->second; };
+    std::vector<const std::wstring*> candidates;
+    for (const auto& n : names) candidates.push_back(&n);
+    if (choice >= 10) {
+      const auto& want = group_keys[choice - 10];
+      candidates.erase(std::remove_if(candidates.begin(), candidates.end(), [&](const std::wstring* n) { return group_of(*n) != want; }), candidates.end());
+    } else if (choice == 2) {
+      const bool any = std::any_of(candidates.begin(), candidates.end(), [&](const std::wstring* n) { return has_ja(*n); });
+      if (any) candidates.erase(std::remove_if(candidates.begin(), candidates.end(), [&](const std::wstring* n) { return !has_ja(*n); }), candidates.end());
+    }
+    if (candidates.empty()) { ++undecided; continue; }
+    const auto best = *std::max_element(candidates.begin(), candidates.end(), [&](const std::wstring* a, const std::wstring* b) { return size_of(*a) < size_of(*b); });
+    Decision d{i, *best, {}};
+    for (const auto& name : names) {
+      if (name == *best) continue;
+      d.aside.push_back(name);
+      const auto stem = organize::SplitExt(name).first;
+      std::vector<std::wstring> related{name};
+      std::error_code ec;
+      for (const auto& entry : fs::directory_iterator(folder, ec)) {
+        const auto other = entry.path().filename().wstring();
+        if (organize::IsSubtitleExt(organize::SplitExt(other).second) && organize::VideoStem(other) == stem) related.push_back(other);
+      }
+      for (const auto& file : related) moves.push_back({folder / file, folder / L"Duplicates" / file});
+    }
+    decisions.push_back(std::move(d));
+  }
+  if (decisions.empty()) {
+    SetDlgItemText(IDC_STATIC_REVIEW_STATUS, L"That rule does not decide any of the selected rows.");
+    return;
+  }
+  std::wstring question = L"Apply this rule to " + ToWstr(static_cast<int>(decisions.size())) + L" episode(s)?\n" +
+                          ToWstr(static_cast<int>(moves.size())) + L" file(s) move to each show's Duplicates\\ folder (undo log written).";
+  if (undecided) question += L"\n" + ToWstr(undecided) + L" row(s) stay in the list (rule does not apply).";
+  question += L"\n\nFirst few:\n";
+  for (size_t k = 0; k < decisions.size() && k < 6; ++k) question += L"keep  " + decisions[k].keep + L"\n";
+  if (::MessageBox(GetWindowHandle(), question.c_str(), L"Keep one copy of each", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return;
+
+  const auto token = organize::OperationToken::TryAcquire(L"Review");
+  if (!token) {
+    SetDlgItemText(IDC_STATIC_REVIEW_STATUS, (L"Another operation is running (" + organize::OperationToken::Holder() + L"). Try again when it is done.").c_str());
+    return;
+  }
+  const auto stamp = std::chrono::system_clock::now().time_since_epoch().count();
+  const fs::path undo_dir = fs::path(taiga::GetPath(taiga::Path::Data)) / L"undo";
+  std::error_code ec;
+  fs::create_directories(undo_dir, ec);
+  organize::UndoLog log(undo_dir / (L"review-" + std::to_wstring(stamp) + L".json"));
+  const auto result = organize::ApplyMoves(organize::PlanMoves(moves), log);
+
+  std::wstring status = L"Moved " + ToWstr(static_cast<int>(result.moved)) + L" file(s) to Duplicates for " +
+                        ToWstr(static_cast<int>(decisions.size())) + L" episode(s).";
+  if (result.failed || result.skipped)
+    status += L" " + ToWstr(static_cast<int>(result.failed + result.skipped)) + L" not moved (" +
+              (result.errors.empty() ? L"destination exists" : result.errors.front()) + L").";
+  status += L" Undo log: " + log.file().filename().wstring();
+  if (result.moved > 0) {
+    std::vector<int> gone;
+    for (const auto& d : decisions) gone.push_back(d.index);
+    std::sort(gone.rbegin(), gone.rend());
+    for (const int i : gone) findings_.erase(findings_.begin() + i);
+    SaveResults();
+    RefreshList();
+  }
+  SetDlgItemText(IDC_STATIC_REVIEW_STATUS, status.c_str());
+}
+
+// Settings > Advanced > Cache > "Review results": forgets the current list and everything that was
+// dismissed, so the next scan shows it all again. Files, match decisions (Match...) and undo logs
+// are not touched. Works whether or not the Review page has been opened yet.
+void ReviewDialog::ClearAll() {
+  if (scanning_) return;
+  findings_.clear();
+  shown_.clear();
+  dismissed_.clear();
+  dismissed_loaded_ = true;
+  japanese_.clear();
+  summary_.clear();
+  SaveDismissed();
+  SaveResults();
+  if (IsWindow()) {
+    RefreshList();
+    SetDlgItemText(IDC_STATIC_REVIEW_STATUS, L"Review cleared. Press Scan library to look again.");
+  }
+  UpdateCounter();
+}
+
 void ReviewDialog::KeepOne() {
   namespace fs = std::filesystem;
+  {
+    std::vector<int> picked;
+    for (int row = list_.GetNextItem(-1, LVNI_SELECTED); row >= 0; row = list_.GetNextItem(row, LVNI_SELECTED))
+      if (row < static_cast<int>(shown_.size()) && IsKeepable(findings_[shown_[row]]))
+        picked.push_back(shown_[row]);
+    if (picked.size() > 1) {
+      KeepMany(picked);
+      return;
+    }
+  }
   const int index = SelectedFinding();
-  if (index < 0 || findings_[index].kind.rfind("duplicate", 0) != 0) {
+  if (index < 0 || !IsKeepable(findings_[index])) {
     SetDlgItemText(IDC_STATIC_REVIEW_STATUS, L"Select a duplicate row first.");
     return;
   }
@@ -659,6 +807,11 @@ void ReviewDialog::KeepOne() {
   if (::MessageBox(GetWindowHandle(), question.c_str(), L"Keep one copy", MB_OKCANCEL | MB_ICONQUESTION) != IDOK)
     return;
 
+  const auto token = organize::OperationToken::TryAcquire(L"Review");
+  if (!token) {
+    SetDlgItemText(IDC_STATIC_REVIEW_STATUS, (L"Another operation is running (" + organize::OperationToken::Holder() + L"). Try again when it is done.").c_str());
+    return;
+  }
   const auto stamp = std::chrono::system_clock::now().time_since_epoch().count();
   const fs::path undo_dir = fs::path(taiga::GetPath(taiga::Path::Data)) / L"undo";
   std::error_code ec;

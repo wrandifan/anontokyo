@@ -29,6 +29,7 @@
 #include "base/log.h"
 #include "base/string.h"
 #include "media/anime_db.h"
+#include "track/feed_aggregator.h"
 #include "track/episode.h"
 #include "media/anime_season_db.h"
 #include "media/anime_util.h"
@@ -715,8 +716,13 @@ void OnScanAvailableEpisodesFinished() {
 ////////////////////////////////////////////////////////////////////////////////
 
 void OnFeedCheck(bool success) {
-  ChangeStatusText(success ?
-      L"There are new torrents available!" : L"No new torrents found.");
+  const auto& check = track::aggregator.last_check;
+  std::wstring text = success ? L"There are new torrents available!" : L"No new torrents found.";
+  if (check.total > 0) {
+    text += L" {} item(s) from {} page(s), {} hidden by your filters.{}"_format(
+        check.total - check.hidden, check.pages, check.hidden, check.hidden > 0 ? L" (Show hidden: toolbar)" : L"");
+  }
+  ChangeStatusText(text);
 
   DlgTorrent.RefreshList();
   DlgTorrent.EnableInput();

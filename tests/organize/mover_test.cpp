@@ -239,3 +239,30 @@ TEST_CASE("PruneEmptyFolders stops at the boundary and at non-empty folders") {
   CHECK(PruneEmptyFolders(tmp.path / "other", tmp.path / "root") == 0);
   CHECK(fs::exists(tmp.path / "other"));
 }
+
+TEST_CASE("PruneMovedSources removes only the folders a move emptied") {
+  TempDir tmp;
+  const auto root = tmp.path / "root";
+  Touch(root / "[Grp] Show (Batch)" / "ep1.mkv");
+  Touch(root / "[Grp] Show (Batch)" / "ep2.mkv");
+  Touch(root / "Other batch" / "a.mkv");
+  Touch(root / "Other batch" / "notes.nfo");
+
+  std::wstring error;
+  REQUIRE(MoveFileNoOverwrite(root / "[Grp] Show (Batch)" / "ep1.mkv", root / "2026" / "Winter" / "Show" / "ep1.mkv", &error));
+  REQUIRE(MoveFileNoOverwrite(root / "[Grp] Show (Batch)" / "ep2.mkv", root / "2026" / "Winter" / "Show" / "ep2.mkv", &error));
+  REQUIRE(MoveFileNoOverwrite(root / "Other batch" / "a.mkv", root / "2026" / "Winter" / "Show" / "a.mkv", &error));
+
+  CHECK(PruneMovedSources(root) == 1);
+  CHECK_FALSE(fs::exists(root / "[Grp] Show (Batch)"));  // emptied by the moves
+  CHECK(fs::exists(root / "Other batch"));                // still holds notes.nfo
+  CHECK(fs::exists(root / "2026" / "Winter" / "Show"));   // where the files went
+  CHECK(PruneMovedSources(root) == 0);                    // nothing left to look at
+
+  SetPruneEmptyFolders(false);
+  Touch(root / "Third" / "x.mkv");
+  REQUIRE(MoveFileNoOverwrite(root / "Third" / "x.mkv", root / "2026" / "Winter" / "Show" / "x.mkv", &error));
+  CHECK(PruneMovedSources(root) == 0);
+  CHECK(fs::exists(root / "Third"));  // switched off: the empty folder stays
+  SetPruneEmptyFolders(true);
+}

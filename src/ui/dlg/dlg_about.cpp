@@ -24,6 +24,7 @@
 #include <utf8proc/utf8proc.h>
 #include <zlib/zlib.h>
 
+#include "ui/dark_mode.h"
 #include "base/file.h"
 #include "base/gfx.h"
 #include "base/string.h"
@@ -118,7 +119,7 @@ BOOL AboutDialog::OnInitDialog() {
       L"{\\fonttbl"
       L"{\\f0\\fnil\\fcharset0 Segoe UI;}"
       L"}"
-      L"\\fs24\\b " TAIGA_APP_NAME L"\\b0  0.2.0\\line\\fs18 a fork of Taiga " + StrToWstr(taiga::version().to_string()) + L"\\par "
+      L"\\fs24\\b " TAIGA_APP_NAME L"\\b0  0.3.0\\line\\fs18 a fork of Taiga " + StrToWstr(taiga::version().to_string()) + L"\\par "
       L"\\b anontokyo:\\b0\\line "
       L"Library organizer, Japanese subtitles (Hato), airing schedule. Not affiliated with the Taiga project.\\line\\par "
       L"\\b Taiga author:\\b0\\line "
@@ -196,7 +197,7 @@ void AboutDialog::OnPaint(HDC hdc, LPPAINTSTRUCT lpps) {
   // Paint background
   GetClientRect(&rect);
   rect.left = sidebar_width;
-  dc.FillRect(rect, ::GetSysColor(COLOR_WINDOW));
+  dc.FillRect(rect, ui::dark::SysColor(COLOR_WINDOW));
 
   // Paint application icon
   rect.Set(margin / 2, margin, sidebar_width - (margin / 2), rect.bottom);

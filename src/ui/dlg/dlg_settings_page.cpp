@@ -22,6 +22,7 @@
 #include <windows/win/common_dialogs.h>
 #include <windows/win/task_dialog.h>
 
+#include "ui/dark_mode.h"
 #include "base/base64.h"
 #include "base/crypto.h"
 #include "base/file.h"
@@ -47,6 +48,7 @@
 #include "ui/dlg/dlg_feed_filter.h"
 #include "ui/dlg/dlg_format.h"
 #include "ui/dlg/dlg_input.h"
+#include "ui/dlg/dlg_review.h"
 #include "ui/dlg/dlg_settings.h"
 #include "ui/dlg/dlg_settings_page.h"
 #include "ui/command.h"
@@ -445,7 +447,7 @@ INT_PTR SettingsPage::DialogProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lPa
       // We use WS_EX_TRANSPARENT to identify secondary static controls
       if (::GetWindowLong(hwnd_static, GWL_EXSTYLE) & WS_EX_TRANSPARENT) {
         ::SetBkMode(hdc, TRANSPARENT);
-        ::SetTextColor(hdc, ::GetSysColor(COLOR_GRAYTEXT));
+        ::SetTextColor(hdc, ui::dark::SysColor(COLOR_GRAYTEXT));
         return reinterpret_cast<INT_PTR>(::GetStockObject(HOLLOW_BRUSH));
       }
       break;
@@ -515,6 +517,10 @@ BOOL SettingsPage::OnCommand(WPARAM wParam, LPARAM lParam) {
             track::aggregator.archive.Save();
             CheckDlgButton(IDC_CHECK_CACHE4, FALSE);
           }
+          if (IsDlgButtonChecked(IDC_CHECK_CACHE5)) {
+            DlgReview.ClearAll();
+            CheckDlgButton(IDC_CHECK_CACHE5, FALSE);
+          }
           parent->RefreshCache();
           EnableDlgItem(IDC_BUTTON_CACHE_CLEAR, FALSE);
           return TRUE;
@@ -579,8 +585,10 @@ BOOL SettingsPage::OnCommand(WPARAM wParam, LPARAM lParam) {
         case IDC_CHECK_CACHE1:
         case IDC_CHECK_CACHE2:
         case IDC_CHECK_CACHE3:
-        case IDC_CHECK_CACHE4: {
-          bool enable = IsDlgButtonChecked(IDC_CHECK_CACHE1) ||
+        case IDC_CHECK_CACHE4:
+        case IDC_CHECK_CACHE5: {
+          bool enable = IsDlgButtonChecked(IDC_CHECK_CACHE5) ||
+                        IsDlgButtonChecked(IDC_CHECK_CACHE1) ||
                         IsDlgButtonChecked(IDC_CHECK_CACHE2) ||
                         IsDlgButtonChecked(IDC_CHECK_CACHE3) ||
                         IsDlgButtonChecked(IDC_CHECK_CACHE4);

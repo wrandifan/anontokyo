@@ -18,6 +18,10 @@
 
 #include <algorithm>
 #include <regex>
+#include <thread>
+#include <filesystem>
+#include <windows.h>
+#include <winnetwk.h>
 #include <set>
 
 #include "track/feed_aggregator.h"
@@ -29,7 +33,11 @@
 #include "base/time.h"
 #include "base/xml.h"
 #include "media/anime_db.h"
+#include "media/anime_season.h"
 #include "media/anime_util.h"
+#include "organize/deluge.h"
+#include "organize/path_map.h"
+#include "organize/text.h"
 #include "taiga/http.h"
 #include "taiga/path.h"
 #include "taiga/settings.h"
@@ -37,6 +45,7 @@
 #include "track/feed_filter_manager.h"
 #include "track/recognition.h"
 #include "ui/dialog.h"
+#include "ui/hato.h"
 #include "ui/ui.h"
 
 namespace track {
@@ -71,6 +80,7 @@ bool Aggregator::CheckFeed(const std::wstring& source, bool automatic) {
   auto& feed = GetFeed();
 
   feed.channel.link = source;
+  check_source_ = source;
 
   taiga::http::Request request;
   request.set_target(WstrToStr(feed.channel.link));
@@ -113,6 +123,24 @@ bool Aggregator::CheckFeed(const std::wstring& source, bool automatic) {
 
   return true;
 }
+
+namespace {
+
+constexpr int kWantedVisible = 25;  // keep reading pages until this many items survive the filters
+constexpr int kMaxPages = 5;
+
+bool IsPagedSource(const std::wstring& url) {
+  return url.find(L"nyaa.si") != std::wstring::npos && url.find(L"page=rss") != std::wstring::npos;
+}
+
+int CountVisible(const Feed& feed) {
+  int visible = 0;
+  for (const auto& item : feed.items)
+    if (item.state != FeedItemState::DiscardedHidden) ++visible;
+  return visible;
+}
+
+}  // namespace
 
 void Aggregator::ExamineData(Feed& feed) {
   for (auto& feed_item : feed.items) {
@@ -281,9 +309,49 @@ void Aggregator::HandleFeedCheck(Feed& feed, const std::string& data,
                                  bool automatic) {
   std::wstring file = feed.GetDataPath() + L"feed.xml";
   SaveToFile(data, file);
+  ContinueFeedCheck(feed, {data}, automatic);
+}
 
-  feed.Load(StrToWstr(data));
+// Loads every page read so far into the feed; asks for one more when the filters left too little.
+void Aggregator::ContinueFeedCheck(Feed& feed, std::vector<std::string> pages, bool automatic) {
+  feed.Load(StrToWstr(pages.front()));
+  for (size_t i = 1; i < pages.size(); ++i) {
+    Feed extra;
+    extra.Load(StrToWstr(pages[i]));
+    for (auto& item : extra.items) {
+      if (!FindFeedItemByLink(feed, item.link)) feed.items.push_back(std::move(item));
+    }
+  }
   ExamineData(feed);
+
+  const int next = static_cast<int>(pages.size()) + 1;
+  if (CountVisible(feed) < kWantedVisible && next <= kMaxPages && IsPagedSource(check_source_) &&
+      !pages.front().empty()) {
+    taiga::http::Request request;
+    request.set_target(WstrToStr(check_source_ + L"&p=" + std::to_wstring(next)));
+    request.set_headers({{"Accept", "application/rss+xml, */*"}, {"Accept-Encoding", "gzip"}});
+    ui::ChangeStatusText(L"Checking new torrents... (page {})"_format(next));
+    const auto on_transfer = [](const taiga::http::Transfer&) { return true; };
+    const auto on_response = [&feed, pages = std::move(pages), automatic,
+                              this](const taiga::http::Response& response) mutable {
+      const bool ok = response.status_class() == hypp::status::k2xx_Successful && !response.body().empty();
+      if (ok) pages.push_back(response.body());
+      if (ok && pages.back().find("<item>") != std::string::npos) {
+        ContinueFeedCheck(feed, std::move(pages), automatic);
+      } else {
+        FinishFeedCheck(feed, pages, automatic);
+      }
+    };
+    taiga::http::Send(request, on_transfer, on_response);
+    return;
+  }
+  FinishFeedCheck(feed, pages, automatic);
+}
+
+void Aggregator::FinishFeedCheck(Feed& feed, const std::vector<std::string>& pages, bool automatic) {
+  last_check.pages = static_cast<int>(pages.size());
+  last_check.total = static_cast<int>(feed.items.size());
+  last_check.hidden = last_check.total - CountVisible(feed);
   download_queue_.clear();
 
   bool success = false;
@@ -323,6 +391,9 @@ void Aggregator::HandleFeedDownload(Feed& feed, const std::string& data) {
 
   if (!data.empty()) {
     auto path = AddTrailingSlash(taiga::settings.GetTorrentDownloadFileLocation());
+    // Sent straight to Deluge: keep the .torrent out of the watch folder, or its autoadd would race us
+    if (organize::DelugeSendEnabled())
+      path.clear();
     if (path.empty())
       path = feed.GetDataPath();
 
@@ -409,8 +480,90 @@ std::wstring GetTorrentDownloadPath(const FeedItem::EpisodeData& episode_data) {
   return path;
 }
 
+namespace {
+
+// A mapped network drive (Z:) and its share path (\\server\share) are the same place.
+organize::PathMap MapDrives() {
+  organize::PathMap map;
+  for (wchar_t letter = L'A'; letter <= L'Z'; ++letter) {
+    const wchar_t drive[3] = {letter, L':', 0};
+    if (::GetDriveTypeW((std::wstring(drive) + L"\\").c_str()) != DRIVE_REMOTE) continue;
+    wchar_t remote[MAX_PATH];
+    DWORD size = MAX_PATH;
+    if (::WNetGetConnectionW(drive, remote, &size) == NO_ERROR) map.AddAlias(remote, drive);
+  }
+  return map;
+}
+
+// Where on the Deluge machine this torrent should be saved: the show's own folder when it is linked
+// (inside the library), else Year\Season\Show for a show we know, else the library folder itself
+// (the Organize tool files it from there).
+std::string DelugeFolderFor(const FeedItem& feed_item) {
+  const auto libraries = taiga::settings.GetLibraryFolders();
+  if (libraries.empty()) return organize::DelugeRemotePath("");
+  const auto map = MapDrives();
+  const auto root = map.Canonical(libraries.front());
+  const auto anime_item = anime::db.Find(feed_item.episode_data.anime_id);
+
+  std::filesystem::path relative;
+  if (anime_item) {
+    const auto folder = anime_item->GetFolder();
+    std::error_code ec;
+    if (!folder.empty() && !anime::IsLibraryRootFolder(folder) && std::filesystem::is_directory(folder, ec)) {
+      const auto rel = map.Canonical(folder).lexically_relative(root);
+      if (!rel.empty() && *rel.begin() != L"..") relative = rel;
+    }
+    if (relative.empty()) {
+      const anime::Season season(anime_item->GetDateStart());
+      static const wchar_t* kNames[] = {L"", L"Winter", L"Spring", L"Summer", L"Fall"};
+      if (season && static_cast<int>(season.name) > 0 && static_cast<int>(season.year) > 0) {
+        relative = std::filesystem::path(std::to_wstring(static_cast<int>(season.year))) /
+                   kNames[static_cast<int>(season.name)] / organize::FolderName(anime_item->GetTitle());
+      }
+    }
+  }
+  std::wstring text = relative.generic_wstring();  // forward slashes
+  return organize::DelugeRemotePath(WstrToStr(text));
+}
+
+// Hands the torrent to Deluge on a worker thread. If that fails the person is told, a magnet link is
+// opened the old way, and a .torrent file is copied to the watch folder (when one is set).
+void SendToDeluge(const FeedItem& feed_item, const std::wstring& file) {
+  const bool magnet = StartsWith(file, L"magnet");
+  const std::string location = DelugeFolderFor(feed_item);
+  const auto title = feed_item.title;
+  std::string bytes;
+  if (!magnet) ReadFromFile(file, bytes);
+  const auto name = WstrToStr(GetFileName(file));
+  ui::ChangeStatusText(L"Sending \"{}\" to Deluge..."_format(title));
+  std::thread([=]() {
+    const auto result = organize::DelugeAddTorrent(bytes, magnet ? WstrToStr(file) : std::string(), name, location);
+    ui::PostToUi([=]() {
+      if (result.ok) {
+        ui::ChangeStatusText(L"Sent to Deluge: \"{}\" -> {}"_format(title, StrToWstr(location)));
+        if (!magnet) DeleteFileW(file.c_str());
+        return;
+      }
+      ui::ChangeStatusText(L"Deluge did not take \"{}\": {}"_format(title, result.error));
+      if (magnet) {
+        Execute(file);
+      } else {
+        const auto watch = AddTrailingSlash(taiga::settings.GetTorrentDownloadFileLocation());
+        if (!watch.empty()) CopyFileW(file.c_str(), (watch + GetFileName(file)).c_str(), TRUE);
+      }
+    });
+  }).detach();
+}
+
+}  // namespace
+
 void Aggregator::HandleFeedDownloadOpen(FeedItem& feed_item,
                                         const std::wstring& file) {
+  if (organize::DelugeSendEnabled()) {
+    SendToDeluge(feed_item, file);
+    return;
+  }
+
   if (!taiga::settings.GetTorrentDownloadAppOpen())
     return;
 

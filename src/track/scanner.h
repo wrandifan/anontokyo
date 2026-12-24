@@ -20,6 +20,8 @@
 
 #include <optional>
 #include <string>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "base/file_search.h"
@@ -33,6 +35,8 @@ public:
   // Processes files that were already listed (e.g. by a background thread),
   // exactly like Search() would. Returns true if the search can stop.
   bool Replay(const std::vector<base::FileSearchResult>& files);
+  // Links shows to folders (root, name) named like the organizer names them; returns how many were linked.
+  int LinkFolders(const std::vector<std::pair<std::wstring, std::wstring>>& folders);
 
   const std::wstring& path_found() const;
 
@@ -44,6 +48,11 @@ private:
   bool OnDirectory(const base::FileSearchResult& result);
   bool OnFile(const base::FileSearchResult& result);
 
+  // Folder names the organizer creates (romaji title, sanitized, capped at 100 characters) -> anime id.
+  // Such names do not parse back to the full title, so title recognition alone never links them.
+  void BuildFolderIndex();
+
+  std::unordered_map<std::wstring, int> folder_index_;
   std::optional<int> anime_id_;
   anime::Episode episode_;
   int episode_number_ = 0;
@@ -58,5 +67,8 @@ void ScanAvailableEpisodes(bool silent);
 void ScanAvailableEpisodes(bool silent, int anime_id, int episode_number);
 void ScanAvailableEpisodesQuick();
 void ScanAvailableEpisodesQuick(int anime_id);
+// Lists the library's folders (three levels, no files) on a worker thread and links every show whose
+// folder is named like the organizer names them; then runs a quick scan. Cheap enough for startup.
+void LinkLibraryFoldersAsync();
 // Called on the UI thread when the background file listing is ready
 void OnQuickScanListed(void* listing);

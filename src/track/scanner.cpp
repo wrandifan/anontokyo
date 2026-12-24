@@ -19,23 +19,78 @@
 #include "track/scanner.h"
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <thread>
+#include <utility>
 
 #include "base/file.h"
 #include "base/log.h"
 #include "base/string.h"
 #include "media/anime_db.h"
 #include "media/anime_util.h"
+#include "organize/text.h"
 #include "taiga/settings.h"
 #include "track/episode_util.h"
 #include "track/recognition.h"
 #include "ui/dlg/dlg_main.h"
+#include "ui/hato.h"
 #include "ui/ui.h"
 
 namespace track {
 
+void Scanner::BuildFolderIndex() {
+  folder_index_.clear();
+  std::unordered_map<std::wstring, int> seen;  // name -> count, to drop ambiguous names
+  for (const auto& [id, item] : anime::db.items) {
+    const auto title = item.GetTitle();
+    if (title.empty())
+      continue;
+    const auto name = ToLower_Copy(organize::FolderName(title));
+    if (name.empty())
+      continue;
+    ++seen[name];
+    folder_index_[name] = id;
+  }
+  for (const auto& [name, count] : seen) {
+    if (count > 1)
+      folder_index_.erase(name);  // two shows share this name (long titles cut at the same word)
+  }
+}
+
+int Scanner::LinkFolders(const std::vector<std::pair<std::wstring, std::wstring>>& folders) {
+  BuildFolderIndex();
+  int linked = 0;
+  for (const auto& [root, name] : folders) {
+    const auto it = folder_index_.find(ToLower_Copy(name));
+    if (it == folder_index_.end())
+      continue;
+    const auto item = anime::db.Find(it->second);
+    if (item && item->GetFolder().empty()) {
+      item->SetFolder(AddTrailingSlash(root) + name);
+      ++linked;
+    }
+  }
+  if (linked > 0)
+    taiga::settings.Save();
+  return linked;
+}
+
 bool Scanner::OnDirectory(const base::FileSearchResult& result) {
+  // A folder named the way the organizer names show folders belongs to that show
+  if (const auto it = folder_index_.find(ToLower_Copy(result.name)); it != folder_index_.end()) {
+    if (const auto indexed = anime::db.Find(it->second)) {
+      if (indexed->GetFolder().empty())
+        indexed->SetFolder(AddTrailingSlash(result.root) + result.name);
+      if (anime_id_ && anime_id_.value() == indexed->GetId()) {
+        path_found_ = AddTrailingSlash(result.root) + result.name;
+        if (options.skip_files)
+          return true;
+      }
+      return false;
+    }
+  }
+
   static track::recognition::ParseOptions parse_options;
   parse_options.parse_path = false;
   parse_options.streaming_media = false;
@@ -129,6 +184,8 @@ bool Scanner::OnFile(const base::FileSearchResult& result) {
 }
 
 bool Scanner::Search(const std::wstring& root) {
+  if (!options.skip_directories)
+    BuildFolderIndex();
   return base::FileSearch::Search(root,
       [this](const base::FileSearchResult& result) {
         return OnDirectory(result);
@@ -261,6 +318,44 @@ void ScanAvailableEpisodes(bool silent, int anime_id, int episode_number) {
 
 void ScanAvailableEpisodesQuick() {
   ScanAvailableEpisodesQuick(anime::ID_UNKNOWN);
+}
+
+void LinkLibraryFoldersAsync() {
+  static std::atomic<bool> running{false};
+  if (running.exchange(true))
+    return;
+
+  const auto roots = taiga::settings.GetLibraryFolders();
+  std::thread([roots]() {
+    // (root, name) of every folder up to three levels below a library folder
+    std::vector<std::pair<std::wstring, std::wstring>> found;
+    std::function<void(const std::wstring&, int)> walk = [&](const std::wstring& dir, int depth) {
+      WIN32_FIND_DATAW data;
+      const HANDLE handle = ::FindFirstFileExW((AddTrailingSlash(dir) + L"*").c_str(), FindExInfoBasic, &data,
+                                               FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
+      if (handle == INVALID_HANDLE_VALUE)
+        return;
+      do {
+        if (!(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || data.cFileName[0] == L'.' ||
+            (data.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN))
+          continue;
+        const std::wstring name = data.cFileName;
+        found.emplace_back(dir, name);
+        if (depth < 3)
+          walk(AddTrailingSlash(dir) + name, depth + 1);
+      } while (::FindNextFileW(handle, &data));
+      ::FindClose(handle);
+    };
+    for (const auto& root : roots) {
+      if (FolderExists(root))
+        walk(root, 1);
+    }
+    ui::PostToUi([found = std::move(found)]() {
+      running = false;
+      track::scanner.LinkFolders(found);
+      ScanAvailableEpisodesQuick();
+    });
+  }).detach();
 }
 
 namespace {

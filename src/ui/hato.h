@@ -33,11 +33,15 @@ namespace ui {
 // to confirm, then downloads. Runs in the background; `on_finished` is called
 // on the UI thread when everything is done or the user declined.
 //
+// `unattended` (auto-organize): no questions and no message boxes; groups are chosen by the saved
+// default and exclusion settings, folder by folder, and a missing API key just skips the run.
+//
 // `preferred_groups` are subtitle release groups on jimaku.cc to try first (for
 // example "NanakoRaws"); empty means Hato's own default.
 void FetchJapaneseSubtitles(const std::vector<std::wstring>& videos,
                             std::function<void()> on_finished = nullptr,
-                            const std::vector<std::wstring>& preferred_groups = {});
+                            const std::vector<std::wstring>& preferred_groups = {},
+                            bool unattended = false);
 
 // The per-anime Japanese subtitle group preference, kept in data\subtitle_groups.json.
 std::vector<std::wstring> GetSubtitleGroups(int anime_id);

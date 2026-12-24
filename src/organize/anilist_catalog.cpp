@@ -22,6 +22,12 @@
 #include <windows.h>
 #include <winhttp.h>
 
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <ctime>
+#include <mutex>
 #include <thread>
 
 #include <nlohmann/json.hpp>
@@ -64,7 +70,49 @@ Media ParseMedia(const json& j) {
   return m;
 }
 
+// One pacing state for the whole process: Review, Organize, Songs, Schedule and the automation
+// all talk to AniList, and together they must stay under its limit.
+std::mutex g_pace_mutex;
+std::chrono::steady_clock::time_point g_next_slot{};
+std::chrono::steady_clock::time_point g_blocked_until{};  // set by a 429, honoured by every caller
+std::mutex g_notifier_mutex;
+std::function<void(int)> g_notifier;
+
+void Notify(int seconds) {
+  std::function<void(int)> notifier;
+  {
+    std::lock_guard<std::mutex> lock(g_notifier_mutex);
+    notifier = g_notifier;
+  }
+  if (notifier) notifier(seconds);
+}
+
 }  // namespace
+
+int ParseRetryAfter(const std::string& value, long long now) {
+  size_t b = value.find_first_not_of(" \t");
+  if (b == std::string::npos) return 0;
+  const std::string v = value.substr(b);
+  if (std::all_of(v.begin(), v.end(), [](char c) { return c >= '0' && c <= '9'; }))
+    return v.size() > 6 ? 3600 : std::atoi(v.c_str());
+  // HTTP date: "Wed, 21 Oct 2026 07:28:00 GMT"
+  char month[4] = {};
+  int day = 0, year = 0, hour = 0, minute = 0, second = 0;
+  if (std::sscanf(v.c_str(), "%*[^,], %d %3s %d %d:%d:%d", &day, month, &year, &hour, &minute, &second) != 6) return 0;
+  static const char* const kMonths[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+  int mon = -1;
+  for (int i = 0; i < 12; ++i) if (_stricmp(month, kMonths[i]) == 0) mon = i;
+  if (mon < 0) return 0;
+  std::tm tm = {};
+  tm.tm_mday = day; tm.tm_mon = mon; tm.tm_year = year - 1900; tm.tm_hour = hour; tm.tm_min = minute; tm.tm_sec = second;
+  const long long when = static_cast<long long>(_mkgmtime(&tm));
+  return when > now ? static_cast<int>(std::min<long long>(when - now, 3600)) : 0;
+}
+
+void SetRateLimitNotifier(std::function<void(int)> notifier) {
+  std::lock_guard<std::mutex> lock(g_notifier_mutex);
+  g_notifier = std::move(notifier);
+}
 
 AniListCatalog::AniListCatalog() {
   session_ = WinHttpOpen(L"anontokyo-library-manager/0.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
@@ -81,10 +129,14 @@ AniListCatalog::~AniListCatalog() {
 }
 
 void AniListCatalog::Throttle() {
-  const auto min_gap = std::chrono::milliseconds(800);
-  const auto since = std::chrono::steady_clock::now() - last_request_;
-  if (since < min_gap) std::this_thread::sleep_for(min_gap - since);
-  last_request_ = std::chrono::steady_clock::now();
+  const auto gap = std::chrono::milliseconds(800);
+  std::chrono::steady_clock::time_point slot;
+  {
+    std::lock_guard<std::mutex> lock(g_pace_mutex);
+    slot = std::max({std::chrono::steady_clock::now(), g_next_slot, g_blocked_until});
+    g_next_slot = slot + gap;
+  }
+  std::this_thread::sleep_until(slot);
 }
 
 std::optional<std::string> AniListCatalog::Post(const std::string& body) {
@@ -116,14 +168,22 @@ std::optional<std::string> AniListCatalog::Post(const std::string& body) {
                         WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX);
 
     if (status == 429) {  // rate limited: wait as told, then retry; never "no result"
-      wchar_t retry[32] = {};
+      wchar_t retry[64] = {};
       DWORD retry_size = sizeof(retry);
-      int wait = 20;
+      int wait = 0;
       if (WinHttpQueryHeaders(request, WINHTTP_QUERY_CUSTOM, L"Retry-After", retry, &retry_size,
-                              WINHTTP_NO_HEADER_INDEX))
-        wait = _wtoi(retry);
+                              WINHTTP_NO_HEADER_INDEX)) {
+        const auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        wait = ParseRetryAfter(ToUtf8(retry), now);
+      }
+      if (wait <= 0) wait = std::min(5 << attempt, 120);  // no usable header: bounded backoff
+      wait = std::min(wait, 300);
       WinHttpCloseHandle(request);
-      std::this_thread::sleep_for(std::chrono::seconds(wait + 1));
+      {
+        std::lock_guard<std::mutex> lock(g_pace_mutex);  // every other caller waits too
+        g_blocked_until = std::max(g_blocked_until, std::chrono::steady_clock::now() + std::chrono::seconds(wait + 1));
+      }
+      Notify(wait);
       continue;
     }
 
@@ -136,12 +196,16 @@ std::optional<std::string> AniListCatalog::Post(const std::string& body) {
       response.append(chunk.data(), read);
     }
     WinHttpCloseHandle(request);
-    if (status >= 200 && status < 300) return response;
+    if (status >= 200 && status < 300) {
+      Notify(0);
+      return response;
+    }
     // 404 with a GraphQL body means "no such media": let the caller read it.
     if (status == 404 && !response.empty()) return response;
     last_error_ = L"HTTP " + std::to_wstring(status);
     return std::nullopt;
   }
+  Notify(0);
   last_error_ = L"rate limited too many times";
   return std::nullopt;
 }

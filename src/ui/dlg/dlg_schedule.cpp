@@ -17,6 +17,7 @@
 ** along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+#include "ui/dark_mode.h"
 #include "ui/dlg/dlg_schedule.h"
 
 #include <windows.h>
@@ -40,6 +41,7 @@
 #include "taiga/resource.h"
 #include "ui/dialog.h"
 #include "ui/dlg/dlg_main.h"
+#include "ui/dlg/dlg_anime_page.h"
 #include "ui/hato.h"
 #include "ui/resource.h"
 #include "ui/tasks.h"
@@ -509,7 +511,10 @@ void ScheduleDialog::DownloadCovers() {
 }
 
 void ScheduleDialog::Paint(HDC hdc, const RECT& client) {
-  const COLORREF back = RGB(255, 255, 255), card_back = RGB(244, 245, 247), card_edge = RGB(222, 224, 228);
+  const bool dark = ui::dark::Enabled();
+  const COLORREF back = dark ? RGB(32, 32, 32) : RGB(255, 255, 255), card_back = dark ? RGB(43, 43, 43) : RGB(244, 245, 247),
+                 card_edge = dark ? RGB(66, 66, 66) : RGB(222, 224, 228);
+  const COLORREF ink = dark ? RGB(228, 228, 228) : RGB(30, 30, 30);
   const HBRUSH back_brush = ::CreateSolidBrush(back);
   ::FillRect(hdc, &client, back_brush);
   ::DeleteObject(back_brush);
@@ -528,7 +533,7 @@ void ScheduleDialog::Paint(HDC hdc, const RECT& client) {
     localtime_s(&tm, &t);
     const bool is_today = week_offset_ == 0 && tm.tm_yday == today.tm_yday && tm.tm_year == today.tm_year;
     RECT r{margin / 2 + day * column_width_ + ScaleX(4), -scroll_ + ScaleY(4), margin / 2 + (day + 1) * column_width_ - margin, -scroll_ + ScaleY(26)};
-    ::SetTextColor(hdc, is_today ? RGB(30, 110, 220) : RGB(30, 30, 30));
+    ::SetTextColor(hdc, is_today ? RGB(30, 110, 220) : ink);
     const auto text = FormatTime(t, L"%a %d %b");
     ::DrawTextW(hdc, text.c_str(), -1, &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
   }
@@ -569,12 +574,12 @@ void ScheduleDialog::Paint(HDC hdc, const RECT& client) {
       ::SetStretchBltMode(hdc, HALFTONE);
       ::StretchBlt(hdc, cr.left, cr.top, cover_w, cover_h, image->dc.Get(), 0, 0, image->rect.Width(), image->rect.Height(), SRCCOPY);
     } else {
-      const HBRUSH b = ::CreateSolidBrush(RGB(226, 228, 232));
+      const HBRUSH b = ::CreateSolidBrush(dark ? RGB(58, 58, 58) : RGB(226, 228, 232));
       ::FillRect(hdc, &cr, b);
       ::DeleteObject(b);
     }
 
-    const COLORREF dim = RGB(130, 130, 135), normal = RGB(30, 30, 30);
+    const COLORREF dim = RGB(130, 130, 135), normal = ink;
     const int tx = cr.right + pad;
 
     // Time and countdown
@@ -676,7 +681,7 @@ LRESULT ScheduleDialog::ViewProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM 
         const POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam) + scroll_};
         for (const auto& card : cards_)
           if (::PtInRect(&card.rect, pt)) {
-            if (anime::db.Find(card.airing->media_id)) ShowDlgAnimeInfo(card.airing->media_id);
+            if (anime::db.Find(card.airing->media_id)) DlgAnimePage.Open(card.airing->media_id);
             break;
           }
       }

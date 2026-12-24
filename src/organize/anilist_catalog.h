@@ -22,12 +22,21 @@
 #include <chrono>
 #include <map>
 #include <optional>
+#include <functional>
 #include <string>
 #include <vector>
 
 #include "organize/catalog.h"
 
 namespace organize {
+
+// Seconds to wait from a Retry-After header: delta seconds ("20") or an HTTP date. `now` is a unix
+// time. 0 when the value is empty or cannot be read (the caller then backs off on its own).
+int ParseRetryAfter(const std::string& value, long long now);
+
+// Called with the wait in seconds when AniList says "slow down" (> 0) and with 0 once requests go
+// through again. Lets the UI show a status row instead of sleeping silently. Any thread may call it.
+void SetRateLimitNotifier(std::function<void(int)> notifier);
 
 // The live AniList GraphQL API (https://graphql.anilist.co), through WinHTTP.
 // Requests are spaced (~90/minute limit); HTTP 429 waits for Retry-After and
@@ -49,11 +58,10 @@ public:
   std::optional<std::string> Post(const std::string& body);
 
 private:
-  void Throttle();
+  void Throttle();  // spaces requests process-wide, not per instance
 
   void* session_ = nullptr;
   void* connection_ = nullptr;
-  std::chrono::steady_clock::time_point last_request_{};
   std::map<int, Media> by_id_;
   std::wstring last_error_;
 };

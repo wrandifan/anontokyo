@@ -24,6 +24,7 @@
 #include <windows/win/clipboard.h>
 #include <windows/win/version.h>
 
+#include "ui/dark_mode.h"
 #include "base/file.h"
 #include "base/json.h"
 #include "base/format.h"
@@ -44,6 +45,9 @@
 #include "taiga/timer.h"
 #include "track/play.h"
 #include "ui/dlg/dlg_anime_list.h"
+#include "ui/dlg/dlg_anime_grid.h"
+#include "base/file.h"
+#include "taiga/path.h"
 #include "ui/dlg/dlg_main.h"
 #include "ui/dlg/dlg_torrent.h"
 #include "ui/command.h"
@@ -97,7 +101,6 @@ BOOL AnimeListDialog::OnInitDialog() {
                             LVS_EX_FULLROWSELECT |
                             LVS_EX_HEADERDRAGDROP |
                             LVS_EX_INFOTIP |
-                            LVS_EX_LABELTIP |
                             LVS_EX_TRACKSELECT);
   listview.SetHoverTime(60 * 1000);
   listview.SetTheme();
@@ -135,10 +138,21 @@ BOOL AnimeListDialog::OnInitDialog() {
   tme.hwndTrack = listview.GetWindowHandle();
   TrackMouseEvent(&tme);
 
+  // Cover grid and the toggle between it and the classic list
+  // The tab control spans the whole page: it must not paint over the siblings on top of it
+  ::SetWindowLongPtrW(tab.GetWindowHandle(), GWL_STYLE, ::GetWindowLongPtrW(tab.GetWindowHandle(), GWL_STYLE) | WS_CLIPSIBLINGS);
+  ::SetWindowLongPtrW(listview.GetWindowHandle(), GWL_STYLE, ::GetWindowLongPtrW(listview.GetWindowHandle(), GWL_STYLE) | WS_CLIPSIBLINGS);
+  DlgAnimeGrid.Create(GetWindowHandle());
+  {
+    std::string saved;
+    if (ReadFromFile(taiga::GetPath(taiga::Path::Data) + L"list_view.txt", saved)) grid_mode_ = saved.find("list") == std::string::npos;
+  }
+
   // Refresh
   RefreshList(anime::MyStatus::Watching);
   LoadTabOrder();
   RefreshTabs(anime::MyStatus::Watching);
+  SetGridMode(grid_mode_);
 
   // Success
   return TRUE;
@@ -294,14 +308,14 @@ INT_PTR AnimeListDialog::DialogProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM 
           return TRUE;
 
         if ((dis->itemState & ODS_SELECTED) == ODS_SELECTED)
-          dc.FillRect(rect, ui::kColorLightBlue);
+          dc.FillRect(rect, ui::dark::Adapt(ui::kColorLightBlue));
         rect.Inflate(-2, -2);
-        dc.FillRect(rect, ui::kColorLightGray);
+        dc.FillRect(rect, ui::dark::Adapt(ui::kColorLightGray));
 
         // Draw image
         win::Rect rect_image = rect;
         rect_image.right = rect_image.left + static_cast<int>(rect_image.Height() / 1.4);
-        dc.FillRect(rect_image, ui::kColorGray);
+        dc.FillRect(rect_image, ui::dark::Adapt(ui::kColorGray));
         if (const auto image = ui::image_db.GetImage(anime_id)) {
           int sbm = dc.SetStretchBltMode(HALFTONE);
           dc.StretchBlt(rect_image.left, rect_image.top,
@@ -324,7 +338,7 @@ INT_PTR AnimeListDialog::DialogProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM 
 
         // Draw second line of information
         rect.top += 20;
-        COLORREF text_color = dc.SetTextColor(::GetSysColor(COLOR_GRAYTEXT));
+        COLORREF text_color = dc.SetTextColor(ui::dark::SysColor(COLOR_GRAYTEXT));
         std::wstring text = ToWstr(anime_item->GetMyLastWatchedEpisode()) + L"/" +
                        ToWstr(anime_item->GetEpisodeCount());
         dc.DrawText(text.c_str(), -1, rect,
@@ -347,6 +361,7 @@ INT_PTR AnimeListDialog::DialogProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM 
 
     // Forward mouse wheel messages to the list
     case WM_MOUSEWHEEL: {
+      if (grid_mode_) return ::SendMessageW(DlgAnimeGrid.GetWindowHandle(), uMsg, wParam, lParam);
       return listview.SendMessage(uMsg, wParam, lParam);
     }
   }
@@ -459,6 +474,9 @@ void AnimeListDialog::OnSize(UINT uMsg, UINT nType, SIZE size) {
       tab.AdjustRect(nullptr, FALSE, &rcWindow);
       rcWindow.Set(0, rcWindow.top - 1, size.cx, size.cy);
       listview.SetPosition(nullptr, rcWindow, 0);
+      DlgAnimeGrid.SetPosition(RECT{rcWindow.left, rcWindow.top, rcWindow.right, rcWindow.bottom});
+      const int tw = ScaleX(130), th = ScaleY(26);
+      DlgAnimeGrid.SetToggleRect(RECT{size.cx - tw - ScaleX(8), ScaleY(1), size.cx - ScaleX(8), ScaleY(1) + th});
     }
   }
 }
@@ -1163,11 +1181,11 @@ void AnimeListDialog::ListView::DrawProgressBar(HDC hdc, RECT* rc, int index,
     };
     auto draw_line_h = [&dc, &get_inflation](win::Rect rect) {
       rect.Inflate(0, get_inflation(rect.Height()));
-      dc.FillRect(rect, ui::Theme.GetListProgressColor(ui::kListProgressBackground));
+      dc.FillRect(rect, ui::dark::Adapt(ui::Theme.GetListProgressColor(ui::kListProgressBackground)));
     };
     auto draw_line_v = [&dc, &get_inflation](win::Rect rect) {
       rect.Inflate(get_inflation(rect.Width()), 0);
-      dc.FillRect(rect, ui::Theme.GetListProgressColor(ui::kListProgressBackground));
+      dc.FillRect(rect, ui::dark::Adapt(ui::Theme.GetListProgressColor(ui::kListProgressBackground)));
     };
     // Draw decrement button
     if (button_visible[0]) {
@@ -1217,7 +1235,7 @@ void AnimeListDialog::ListView::DrawProgressText(HDC hdc, RECT* rc,
   dc.SetBkMode(TRANSPARENT);
 
   // Separator
-  dc.SetTextColor(::GetSysColor(COLOR_GRAYTEXT));
+  dc.SetTextColor(ui::dark::SysColor(COLOR_GRAYTEXT));
   dc.DrawText(L"/", 1, rcText,
               DT_CENTER | DT_VCENTER | DT_SINGLELINE);
   dc.SetTextColor(text_color);
@@ -1226,11 +1244,11 @@ void AnimeListDialog::ListView::DrawProgressText(HDC hdc, RECT* rc,
   text = ui::TranslateNumber(eps_watched, L"0");
   rcText.right -= (rcText.Width() / 2) + ScaleX(4);
   if (!eps_watched) {
-    dc.SetTextColor(::GetSysColor(COLOR_GRAYTEXT));
+    dc.SetTextColor(ui::dark::SysColor(COLOR_GRAYTEXT));
   } else if (!anime::IsValidEpisodeNumber(eps_watched, eps_total)) {
-    dc.SetTextColor(::GetSysColor(COLOR_HIGHLIGHT));
+    dc.SetTextColor(ui::dark::SysColor(COLOR_HIGHLIGHT));
   } else if (eps_watched < eps_total && anime_item.GetMyStatus() == anime::MyStatus::Completed) {
-    dc.SetTextColor(::GetSysColor(COLOR_HIGHLIGHT));
+    dc.SetTextColor(ui::dark::SysColor(COLOR_HIGHLIGHT));
   }
   dc.DrawText(text.c_str(), text.length(), rcText,
               DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
@@ -1241,7 +1259,7 @@ void AnimeListDialog::ListView::DrawProgressText(HDC hdc, RECT* rc,
   rcText.left = rcText.right + ScaleX(8);
   rcText.right = rc->right;
   if (!eps_total)
-    dc.SetTextColor(::GetSysColor(COLOR_GRAYTEXT));
+    dc.SetTextColor(ui::dark::SysColor(COLOR_GRAYTEXT));
   dc.DrawText(text.c_str(), text.length(), rcText,
               DT_LEFT | DT_VCENTER | DT_SINGLELINE);
   dc.SetTextColor(text_color);
@@ -1266,11 +1284,11 @@ void AnimeListDialog::ListView::DrawScoreBox(HDC hdc, RECT* rc, int index,
     dc.SetBkMode(TRANSPARENT);
 
     std::wstring text = ui::TranslateMyScore(anime_item.GetMyScore());
-    dc.SetTextColor(::GetSysColor(COLOR_WINDOWTEXT));
+    dc.SetTextColor(ui::dark::SysColor(COLOR_WINDOWTEXT));
     dc.DrawText(text.c_str(), text.length(), rcBox, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
     dc.EditFont(nullptr, 5);
-    dc.SetTextColor(::GetSysColor(COLOR_GRAYTEXT));
+    dc.SetTextColor(ui::dark::SysColor(COLOR_GRAYTEXT));
     dc.DrawText(L"\u25BC", 1, rcBox, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
     dc.SetTextColor(text_color);
   }
@@ -1287,7 +1305,7 @@ LRESULT AnimeListDialog::OnListCustomDraw(LPARAM lParam) {
     case CDDS_ITEMPREPAINT:
       // Alternate background color
       if ((pCD->nmcd.dwItemSpec % 2) && !listview.IsGroupViewEnabled())
-        pCD->clrTextBk = ChangeColorBrightness(GetSysColor(COLOR_WINDOW), -0.03f);
+        pCD->clrTextBk = ChangeColorBrightness(ui::dark::SysColor(COLOR_WINDOW), -0.03f);
       return CDRF_NOTIFYSUBITEMDRAW;
 
     case CDDS_ITEMPREPAINT | CDDS_SUBITEM: {
@@ -1296,48 +1314,48 @@ LRESULT AnimeListDialog::OnListCustomDraw(LPARAM lParam) {
         break;
 
       // Change text color
-      pCD->clrText = GetSysColor(COLOR_WINDOWTEXT);
+      pCD->clrText = ui::dark::SysColor(COLOR_WINDOWTEXT);
       auto column_type = listview.FindColumnAtSubItemIndex(pCD->iSubItem);
       switch (column_type) {
         case kColumnAnimeRating:
           if (!anime_item->GetScore())
-            pCD->clrText = GetSysColor(COLOR_GRAYTEXT);
+            pCD->clrText = ui::dark::SysColor(COLOR_GRAYTEXT);
           break;
         case kColumnAnimeTitle:
           if (anime_item->IsNextEpisodeAvailable() &&
               taiga::settings.GetAppListHighlightNewEpisodes())
-            pCD->clrText = GetSysColor(COLOR_HIGHLIGHT);
+            pCD->clrText = ui::dark::SysColor(COLOR_HIGHLIGHT);
           break;
         case kColumnAnimeType:
           if (anime_item->GetType() == anime::SeriesType::Unknown)
-            pCD->clrText = GetSysColor(COLOR_GRAYTEXT);
+            pCD->clrText = ui::dark::SysColor(COLOR_GRAYTEXT);
           break;
         case kColumnUserRating:
           if (!anime_item->GetMyScore())
-            pCD->clrText = GetSysColor(COLOR_GRAYTEXT);
+            pCD->clrText = ui::dark::SysColor(COLOR_GRAYTEXT);
           break;
         case kColumnAnimeSeason:
           if (!anime::IsValidDate(anime_item->GetDateStart()))
-            pCD->clrText = GetSysColor(COLOR_GRAYTEXT);
+            pCD->clrText = ui::dark::SysColor(COLOR_GRAYTEXT);
           break;
         case kColumnUserLastUpdated:
           if (anime_item->GetMyLastUpdated().empty() ||
               anime_item->GetMyLastUpdated() == L"0")
-            pCD->clrText = GetSysColor(COLOR_GRAYTEXT);
+            pCD->clrText = ui::dark::SysColor(COLOR_GRAYTEXT);
           break;
         case kColumnUserDateStarted:
           if (!anime::IsValidDate(anime_item->GetMyDateStart()))
-            pCD->clrText = GetSysColor(COLOR_GRAYTEXT);
+            pCD->clrText = ui::dark::SysColor(COLOR_GRAYTEXT);
           break;
         case kColumnUserDateCompleted:
           if (!anime::IsValidDate(anime_item->GetMyDateEnd()))
-            pCD->clrText = GetSysColor(COLOR_GRAYTEXT);
+            pCD->clrText = ui::dark::SysColor(COLOR_GRAYTEXT);
           break;
       }
 
       // Indicate currently playing
       if (anime_item->GetId() == CurrentEpisode.anime_id) {
-        pCD->clrTextBk = ui::kColorLightGreen;
+        pCD->clrTextBk = ui::dark::Adapt(ui::kColorLightGreen);
         static HFONT hFontDefault = ChangeDCFont(pCD->nmcd.hdc, nullptr, -1, true, -1, -1);
         static HFONT hFontBold = reinterpret_cast<HFONT>(GetCurrentObject(pCD->nmcd.hdc, OBJ_FONT));
         SelectObject(pCD->nmcd.hdc, column_type == kColumnAnimeTitle ? hFontBold : hFontDefault);
@@ -1772,6 +1790,42 @@ void AnimeListDialog::RefreshList(std::optional<anime::MyStatus> status,
   listview.SetRedraw(TRUE);
   listview.RedrawWindow(nullptr, nullptr,
                         RDW_ERASE | RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN);
+  UpdateGrid();
+}
+
+void AnimeListDialog::DismissTooltips() {
+  if (!IsWindow()) return;
+  if (const HWND tip = ListView_GetToolTips(listview.GetWindowHandle())) {
+    ::SendMessageW(tip, TTM_POP, 0, 0);
+    ::ShowWindow(tip, SW_HIDE);
+  }
+  ::SendMessageW(listview.tooltips.GetWindowHandle(), TTM_POP, 0, 0);
+  ::SendMessageW(listview.GetWindowHandle(), WM_MOUSELEAVE, 0, 0);
+}
+
+void AnimeListDialog::UpdateGrid() {
+  std::vector<int> ids;
+  const int count = listview.GetItemCount();
+  ids.reserve(count);
+  for (int i = 0; i < count; ++i) ids.push_back(static_cast<int>(listview.GetItemParam(i)));
+  DlgAnimeGrid.SetIds(std::move(ids));
+}
+
+void AnimeListDialog::SetGridMode(bool grid) {
+  grid_mode_ = grid;
+  SaveToFile(grid ? "grid" : "list", taiga::GetPath(taiga::Path::Data) + L"list_view.txt");
+  DlgAnimeGrid.SetGridMode(grid);
+  if (grid) UpdateGrid();
+  listview.Show(grid ? SW_HIDE : SW_SHOW);
+  DlgAnimeGrid.Show(grid);
+  if (grid) ::SetWindowPos(DlgAnimeGrid.GetWindowHandle(), HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
+void AnimeListDialog::SelectAnimeId(int anime_id) {
+  const int index = GetListIndex(anime_id);
+  if (index < 0) return;
+  ListView_SetItemState(listview.GetWindowHandle(), -1, 0, LVIS_SELECTED);
+  listview.SelectItem(index, true);
 }
 
 void AnimeListDialog::RefreshListItem(int anime_id) {
@@ -1783,6 +1837,7 @@ void AnimeListDialog::RefreshListItem(int anime_id) {
       RefreshListItemColumns(index, *anime_item);
     listview.RedrawItems(index, index, true);
   }
+  DlgAnimeGrid.Invalidate();
 }
 
 void AnimeListDialog::RefreshListItemColumns(int index, const anime::Item& anime_item) {

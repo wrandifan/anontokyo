@@ -50,6 +50,17 @@ struct PlanItem {
   std::string reason;  // "move", "rename", "folder", "extra", "unknown", "duplicate"
 };
 
+// Files that are still being downloaded are left alone by every planner (organize, fix, dedupe,
+// reports): renaming or moving a file under a torrent client breaks the download. A file counts as
+// downloading when it was written to in the last `idle_seconds`, when a download control file sits
+// next to it (".aria2", ".part", ".!qB", ".bc!", ".!ut"), or when another program has it open for
+// writing. 0 (the default) turns the check off.
+void SetDownloadGuard(int idle_seconds);
+// The names the guard kept back on this thread since the last call (cleared by the call).
+std::vector<std::wstring> TakeInProgressFiles();
+struct Plan;
+void NoteInProgress(Plan& plan);  // internal: logs the files the guard kept back
+
 struct Options {
   std::filesystem::path root;  // library root, e.g. Z:\anime
   std::set<std::wstring> skip_folders;                       // compared case-insensitively

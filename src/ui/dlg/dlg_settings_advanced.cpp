@@ -32,6 +32,7 @@ std::vector<AdvancedSetting> GetAdvancedSettingKeys() {
     AdvancedSetting::AppPositionRemember,
     AdvancedSetting::AppConnectionReuseActive,
     AdvancedSetting::AppInterfaceTheme,
+    AdvancedSetting::AppInterfaceDarkMode,
     AdvancedSetting::LibraryFileSizeThreshold,
     AdvancedSetting::LibraryMediaPlayerPath,
     AdvancedSetting::RecognitionIgnoredStrings,
@@ -63,6 +64,8 @@ std::wstring GetAdvancedSettingDescription(const AdvancedSetting key) {
       return L"Application / Reuse active connections";
     case AdvancedSetting::AppInterfaceTheme:
       return L"Application / UI theme";
+    case AdvancedSetting::AppInterfaceDarkMode:
+      return L"Application / Dark mode (system, light or dark; restart to apply)";
     case AdvancedSetting::LibraryFileSizeThreshold:
       return L"Library / File size threshold";
     case AdvancedSetting::LibraryMediaPlayerPath:
@@ -108,6 +111,8 @@ std::wstring GetAdvancedSettingValue(const AdvancedSetting key) {
       return bool_to_wstr(taiga::settings.GetAppConnectionReuseActive());
     case AdvancedSetting::AppInterfaceTheme:
       return taiga::settings.GetAppInterfaceTheme();
+    case AdvancedSetting::AppInterfaceDarkMode:
+      return taiga::settings.GetAppInterfaceDarkMode();
     case AdvancedSetting::LibraryFileSizeThreshold:
       return ToWstr(taiga::settings.GetLibraryFileSizeThreshold());
     case AdvancedSetting::LibraryMediaPlayerPath:
@@ -156,6 +161,9 @@ void SetAdvancedSetting(const AdvancedSetting key, const std::wstring& value) {
       break;
     case AdvancedSetting::AppInterfaceTheme:
       taiga::settings.SetAppInterfaceTheme(value);
+      break;
+    case AdvancedSetting::AppInterfaceDarkMode:
+      taiga::settings.SetAppInterfaceDarkMode(value);
       break;
     case AdvancedSetting::LibraryFileSizeThreshold:
       taiga::settings.SetLibraryFileSizeThreshold(ToInt(value));

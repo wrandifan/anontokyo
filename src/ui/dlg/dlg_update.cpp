@@ -16,6 +16,7 @@
 ** along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+#include "ui/dark_mode.h"
 #include "base/gfx.h"
 #include "taiga/app.h"
 #include "taiga/config.h"
@@ -62,7 +63,7 @@ INT_PTR UpdateDialog::DialogProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lPa
     case WM_CTLCOLORSTATIC: {
       win::Dc dc = reinterpret_cast<HDC>(wParam);
       dc.SetBkMode(TRANSPARENT);
-      dc.SetTextColor(::GetSysColor(COLOR_WINDOWTEXT));
+      dc.SetTextColor(ui::dark::SysColor(COLOR_WINDOWTEXT));
       dc.DetachDc();
       return reinterpret_cast<INT_PTR>(::GetSysColorBrush(COLOR_WINDOW));
     }
@@ -100,7 +101,7 @@ void UpdateDialog::OnPaint(HDC hdc, LPPAINTSTRUCT lpps) {
     return;
 
   // Paint background
-  dc.FillRect(lpps->rcPaint, ::GetSysColor(COLOR_WINDOW));
+  dc.FillRect(lpps->rcPaint, ui::dark::SysColor(COLOR_WINDOW));
 
   // Paint application icon
   win::Window label = GetDlgItem(IDC_STATIC_APP_ICON);

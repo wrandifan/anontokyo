@@ -40,6 +40,7 @@
 #include "ui/dialog.h"
 #include "ui/menu.h"
 #include "ui/theme.h"
+#include "ui/dark_mode.h"
 #include "ui/ui.h"
 
 namespace taiga {
@@ -131,6 +132,7 @@ BOOL App::InitInstance() {
 
   // Load data
   detail::LoadData();
+  ui::dark::Init(taiga::settings.GetAppInterfaceDarkMode());
 
   InitializeDummies();
 

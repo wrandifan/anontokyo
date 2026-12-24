@@ -115,4 +115,10 @@ bool MoveFileNoOverwrite(const std::filesystem::path& from,
 size_t PruneEmptyFolders(std::filesystem::path dir,
                          const std::filesystem::path& stop_at);
 
+// Every file moved since the last call remembers its source folder. PruneMovedSources removes those that
+// are empty now (and their empty parents) inside `stop_at`, and forgets them. Only truly empty folders are
+// removed, never one that still holds any file. Turn it off with SetPruneEmptyFolders(false).
+void SetPruneEmptyFolders(bool enabled);
+size_t PruneMovedSources(const std::filesystem::path& stop_at);
+
 }  // namespace organize

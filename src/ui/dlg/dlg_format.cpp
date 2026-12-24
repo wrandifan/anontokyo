@@ -16,6 +16,7 @@
 ** along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+#include "ui/dark_mode.h"
 #include "ui/dlg/dlg_format.h"
 
 #include "base/html.h"
@@ -151,7 +152,7 @@ void FormatDialog::ColorizeText() {
   rich_edit_.GetText(text);
 
   // Reset all colors
-  cf.crTextColor = ::GetSysColor(COLOR_WINDOWTEXT);
+  cf.crTextColor = ui::dark::SysColor(COLOR_WINDOWTEXT);
   rich_edit_.SetCharFormat(SCF_ALL, &cf);
 
   // Highlight

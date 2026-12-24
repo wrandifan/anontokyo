@@ -21,7 +21,9 @@
 #include "base/process.h"
 #include "taiga/resource.h"
 #include "ui/dlg/dlg_about.h"
+#include "media/anime_db.h"
 #include "ui/dlg/dlg_anime_info.h"
+#include "ui/dlg/dlg_anime_page.h"
 #include "ui/dlg/dlg_main.h"
 #include "ui/dlg/dlg_season.h"
 #include "ui/dlg/dlg_settings.h"
@@ -115,6 +117,10 @@ void ShowDialog(Dialog dialog) {
 ////////////////////////////////////////////////////////////////////////////////
 
 void ShowDlgAnimeEdit(int anime_id) {
+  if (DlgMain.IsWindow() && anime::db.Find(anime_id)) {
+    DlgAnimePage.Open(anime_id, 0, 1);
+    return;
+  }
   DlgAnime.SetCurrentId(anime_id);
   DlgAnime.SetCurrentPage(AnimePageType::MyInfo);
 
@@ -122,6 +128,11 @@ void ShowDlgAnimeEdit(int anime_id) {
 }
 
 void ShowDlgAnimeInfo(int anime_id) {
+  // Every "show information" action opens the anime page; the old dialog stays for editing
+  if (DlgMain.IsWindow() && anime::db.Find(anime_id)) {
+    DlgAnimePage.Open(anime_id);
+    return;
+  }
   DlgAnime.SetCurrentId(anime_id);
   DlgAnime.SetCurrentPage(AnimePageType::SeriesInfo);
 

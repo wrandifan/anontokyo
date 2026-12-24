@@ -16,6 +16,7 @@
 ** along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+#include "ui/dark_mode.h"
 #include "base/format.h"
 #include "base/gfx.h"
 #include "base/string.h"
@@ -28,6 +29,9 @@
 #include "taiga/resource.h"
 #include "taiga/settings.h"
 #include "ui/dlg/dlg_main.h"
+#include "ui/dlg/dlg_library.h"
+#include "base/file.h"
+#include "taiga/path.h"
 #include "ui/dlg/dlg_season.h"
 #include "ui/command.h"
 #include "ui/dialog.h"
@@ -47,6 +51,8 @@ enum SeasonToolbarCommand {
   kCommandSeasonGroupBy,
   kCommandSeasonSortBy,
   kCommandSeasonView,
+  kCommandSeasonOnDevice,
+  kCommandSeasonFiles,
 };
 
 constexpr int kNotInListGroupIndex = 1000;
@@ -91,6 +97,17 @@ BOOL SeasonDialog::OnInitDialog() {
   toolbar_.InsertButton(6, ui::kIcon16_Category, kCommandSeasonGroupBy, fsState, fsStyle2, 6, L"Group by", nullptr);
   toolbar_.InsertButton(7, ui::kIcon16_Sort, kCommandSeasonSortBy, fsState, fsStyle2, 7, L"Sort by", nullptr);
   toolbar_.InsertButton(8, ui::kIcon16_Details, kCommandSeasonView, fsState, fsStyle2, 8, L"View", nullptr);
+  toolbar_.InsertButton(9, 0, 0, 0, BTNS_SEP, 0, nullptr, nullptr);
+  // Everything AniList lists for the season, or only what is on this computer
+  {
+    std::string saved;
+    on_device_only_ = ReadFromFile(taiga::GetPath(taiga::Path::Data) + L"seasons_view.txt", saved) &&
+                      saved.find("device") != std::string::npos;
+  }
+  toolbar_.InsertButton(10, ui::kIcon16_Folder, kCommandSeasonOnDevice, fsState | (on_device_only_ ? TBSTATE_PRESSED : 0),
+                        fsStyle1 | BTNS_CHECK, 10, L"On device", L"Show only the shows you have files for (off: everything this season)");
+  toolbar_.InsertButton(11, ui::kIcon16_Folder, kCommandSeasonFiles, fsState, fsStyle1, 11, L"Files",
+                        L"Open the library file browser");
 
   // Create rebar
   rebar_.Attach(GetDlgItem(IDC_REBAR_SEASON));
@@ -144,6 +161,21 @@ BOOL SeasonDialog::OnCommand(WPARAM wParam, LPARAM lParam) {
     // Refresh data
     case kCommandRefreshSeason:
       sync::GetSeason(anime::season_db.current_season);
+      return TRUE;
+
+    // On device / everything
+    case kCommandSeasonOnDevice:
+      on_device_only_ = !on_device_only_;
+      toolbar_.PressButton(kCommandSeasonOnDevice, on_device_only_);
+      SaveToFile(on_device_only_ ? "device" : "all", taiga::GetPath(taiga::Path::Data) + L"seasons_view.txt");
+      RefreshList();
+      return TRUE;
+
+    // The file browser is the other half of the Library page
+    case kCommandSeasonFiles:
+      DlgLibrary.SetRoot(taiga::settings.GetLibraryFolders().size() == 1 ? 0 : -1);
+      DlgMain.navigation.SetCurrentPage(kSidebarItemLibrary);
+      DlgMain.navigation.Record();
       return TRUE;
   }
 
@@ -340,7 +372,7 @@ LRESULT SeasonDialog::OnListCustomDraw(LPARAM lParam) {
         }
         hdc.EditFont(L"Segoe UI", 9, -1, TRUE);
         hdc.SetBkMode(TRANSPARENT);
-        hdc.SetTextColor(::GetSysColor(COLOR_GRAYTEXT));
+        hdc.SetTextColor(ui::dark::SysColor(COLOR_GRAYTEXT));
         hdc.DrawText(text.c_str(), text.length(), rect,
                      DT_CENTER | DT_END_ELLIPSIS | DT_NOPREFIX | DT_SINGLELINE | DT_VCENTER);
       }
@@ -362,11 +394,11 @@ LRESULT SeasonDialog::OnListCustomDraw(LPARAM lParam) {
 
       // Draw border
       rect.Inflate(-4, -4);
-      hdc.FillRect(rect, ui::kColorGray);
+      hdc.FillRect(rect, ui::dark::Adapt(ui::kColorGray));
 
       // Draw background
       rect.Inflate(-1, -1);
-      hdc.FillRect(rect, ui::kColorLightGray);
+      hdc.FillRect(rect, ui::dark::Adapt(ui::kColorLightGray));
 
       // Calculate text height
       int text_height = GetTextHeight(hdc.Get());
@@ -407,14 +439,14 @@ LRESULT SeasonDialog::OnListCustomDraw(LPARAM lParam) {
       COLORREF color;
       switch (anime_item->GetAiringStatus()) {
         case anime::SeriesStatus::Airing:
-          color = ui::kColorLightGreen;
+          color = ui::dark::Adapt(ui::kColorLightGreen);
           break;
         case anime::SeriesStatus::FinishedAiring:
         default:
-          color = ui::kColorLightBlue;
+          color = ui::dark::Adapt(ui::kColorLightBlue);
           break;
         case anime::SeriesStatus::NotYetAired:
-          color = ui::kColorLightRed;
+          color = ui::dark::Adapt(ui::kColorLightRed);
           break;
       }
 
@@ -697,6 +729,8 @@ void SeasonDialog::RefreshList(bool redraw_only) {
       }
     }
     if (!passed_filters)
+      continue;
+    if (on_device_only_ && anime_item->GetFolder().empty() && anime_item->GetAvailableEpisodeCount() == 0)
       continue;
     int group = -1;
     switch (taiga::settings.GetAppSeasonsGroupBy()) {

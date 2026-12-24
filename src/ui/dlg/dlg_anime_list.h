@@ -96,6 +96,13 @@ public:
   void GoToPreviousTab();
   void GoToNextTab();
 
+  // Classic list or cover grid (the toggle in the page's corner)
+  void SetGridMode(bool grid);
+  bool IsGridMode() const { return grid_mode_; }
+  void SelectAnimeId(int anime_id);  // selects that row of the list (menu commands act on the selection)
+  void UpdateGrid();
+  void DismissTooltips();  // hides the list's hover tips (they float above anything drawn over the list)
+
 public:
   // List-view control
   class ListView : public win::ListView {
@@ -164,6 +171,7 @@ public:
 
 private:
   anime::MyStatus current_status_;
+  bool grid_mode_ = true;
   std::wstring current_custom_list_;  // empty: a status tab is selected
   std::vector<std::wstring> tab_order_;  // saved tab order, see TabKey()
 };

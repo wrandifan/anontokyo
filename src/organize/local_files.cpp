@@ -435,4 +435,54 @@ std::vector<LocalFile> ScanLocalFiles(const std::wstring& folder, size_t limit) 
   return files;
 }
 
+std::vector<int> MissingEpisodes(const std::vector<std::wstring>& episode_fields, int expected, bool* numbering_differs) {
+  if (numbering_differs) *numbering_differs = false;
+  std::vector<bool> have(static_cast<size_t>(std::max(expected, 0)) + 1, false);
+  bool any = false;
+  for (const auto& field : episode_fields) {
+    // "07", "01-02", "12v2": every whole number found at the start of a part counts
+    size_t i = 0;
+    int first = -1, last = -1;
+    const auto read = [&](int& out) {
+      while (i < field.size() && !(field[i] >= L'0' && field[i] <= L'9')) ++i;
+      if (i >= field.size()) return false;
+      int n = 0;
+      while (i < field.size() && field[i] >= L'0' && field[i] <= L'9' && n < 100000) n = n * 10 + (field[i++] - L'0');
+      if (i < field.size() && field[i] == L'.') return false;  // 12.5: a special, not a regular episode
+      out = n;
+      return true;
+    };
+    if (!read(first)) continue;
+    last = first;
+    if (i < field.size() && field[i] == L'-') { ++i; if (!read(last) || last < first) last = first; }
+    for (int ep = first; ep <= last && ep < first + 200; ++ep) {
+      if (ep > expected) {
+        if (numbering_differs) *numbering_differs = true;
+        return {};
+      }
+      if (ep >= 1) { have[static_cast<size_t>(ep)] = true; any = true; }
+    }
+  }
+  std::vector<int> missing;
+  if (!any && expected > 0) {  // nothing numbered at all: nothing to compare
+    return missing;
+  }
+  for (int ep = 1; ep <= expected; ++ep)
+    if (!have[static_cast<size_t>(ep)]) missing.push_back(ep);
+  return missing;
+}
+
+std::wstring FormatEpisodeRanges(const std::vector<int>& episodes) {
+  std::wstring out;
+  for (size_t i = 0; i < episodes.size();) {
+    size_t j = i;
+    while (j + 1 < episodes.size() && episodes[j + 1] == episodes[j] + 1) ++j;
+    if (!out.empty()) out += L", ";
+    out += std::to_wstring(episodes[i]);
+    if (j > i) out += (j == i + 1 ? L", " : L"-") + std::to_wstring(episodes[j]);
+    i = j + 1;
+  }
+  return out;
+}
+
 }  // namespace organize

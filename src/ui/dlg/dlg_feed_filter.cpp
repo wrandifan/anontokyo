@@ -18,6 +18,7 @@
 
 #include <windows/win/task_dialog.h>
 
+#include "ui/dark_mode.h"
 #include "base/gfx.h"
 #include "base/string.h"
 #include "media/anime_db.h"
@@ -130,17 +131,17 @@ void FeedFilterDialog::OnPaint(HDC hdc, LPPAINTSTRUCT lpps) {
 
   // Paint background
   GetClientRect(&rect);
-  dc.FillRect(rect, ::GetSysColor(COLOR_WINDOW));
+  dc.FillRect(rect, ui::dark::SysColor(COLOR_WINDOW));
 
   // Paint bottom area
   win::Rect rect_button;
   ::GetClientRect(GetDlgItem(IDCANCEL), &rect_button);
   rect.top = rect.bottom - (rect_button.Height() * 2);
-  dc.FillRect(rect, ::GetSysColor(COLOR_BTNFACE));
+  dc.FillRect(rect, ui::dark::SysColor(COLOR_BTNFACE));
 
   // Paint line
   rect.bottom = rect.top + 1;
-  dc.FillRect(rect, ::GetSysColor(COLOR_ACTIVEBORDER));
+  dc.FillRect(rect, ui::dark::SysColor(COLOR_ACTIVEBORDER));
 }
 
 BOOL FeedFilterDialog::OnCommand(WPARAM wParam, LPARAM lParam) {
@@ -235,7 +236,7 @@ INT_PTR FeedFilterDialog::DialogPage::DialogProc(HWND hwnd, UINT uMsg, WPARAM wP
     case WM_CTLCOLORSTATIC: {
       win::Dc dc = reinterpret_cast<HDC>(wParam);
       dc.SetBkMode(TRANSPARENT);
-      dc.SetTextColor(::GetSysColor(COLOR_WINDOWTEXT));
+      dc.SetTextColor(ui::dark::SysColor(COLOR_WINDOWTEXT));
       dc.DetachDc();
       return reinterpret_cast<INT_PTR>(::GetSysColorBrush(COLOR_WINDOW));
     }

@@ -47,6 +47,7 @@
 #include "organize/mover.h"
 #include "organize/planner.h"
 #include "organize/relations.h"
+#include "organize/songs.h"
 #include "organize/text.h"
 
 namespace fs = std::filesystem;
@@ -93,6 +94,19 @@ int Usage() {
 int wmain(int argc, wchar_t** argv) {
   if (argc < 2) return Usage();
   const std::wstring command = argv[1];
+  if (command == L"songs") {  // songs <anilist id> [cache dir]: AnisongDB lookup, as the Songs tab does it
+    if (argc < 3) { std::fputs("usage: organize_cli songs <anilist id> [cache dir]\n", stderr); return 2; }
+    std::wstring error;
+    const auto songs = organize::FetchSongs(_wtoi(argv[2]), argc > 3 ? argv[3] : L"songs-cache", true, &error);
+    if (!songs) { std::fputws((L"failed: " + error + L"\n").c_str(), stderr); return 1; }
+    for (const auto& song : *songs) {
+      const auto line = song.type + L" | " + song.name + L" | " + song.artist + L" | audio=" + organize::FromUtf8(song.audio) + L"\n";
+      const auto bytes = organize::ToUtf8(line);
+      std::fwrite(bytes.data(), 1, bytes.size(), stdout);
+    }
+    std::printf("%zu song(s)\n", songs->size());
+    return 0;
+  }
   if (command == L"lookup") {  // lookup <title>: what AniList returns, with scores
     if (argc < 3) return Usage();
     AniListCatalog live;

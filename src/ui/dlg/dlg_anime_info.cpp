@@ -21,6 +21,7 @@
 
 #include <nstd/algorithm.hpp>
 
+#include "ui/dark_mode.h"
 #include "base/format.h"
 #include "base/string.h"
 #include "base/process.h"
@@ -88,6 +89,7 @@ BOOL AnimeDialog::OnInitDialog() {
       tab_.InsertItem(0, L"Main information", 0);
       tab_.InsertItem(1, L"My list and settings", 0);
       tab_.InsertItem(2, L"Local", 0);
+      tab_.InsertItem(3, L"Songs", 0);
       break;
     case AnimeDialogMode::NowPlaying:
       tab_.Hide();
@@ -98,14 +100,17 @@ BOOL AnimeDialog::OnInitDialog() {
   page_series_info.parent = this;
   page_my_info.parent = this;
   page_local_info.parent = this;
+  page_songs_info.parent = this;
   page_series_info.Create(IDD_ANIME_INFO_PAGE01, GetWindowHandle(), false);
   switch (mode_) {
     case AnimeDialogMode::AnimeInformation:
       page_my_info.Create(IDD_ANIME_INFO_PAGE02, GetWindowHandle(), false);
       page_local_info.Create(IDD_ANIME_INFO_PAGE03, GetWindowHandle(), false);
+      page_songs_info.Create(IDD_ANIME_INFO_PAGE04, GetWindowHandle(), false);
       EnableThemeDialogTexture(page_series_info.GetWindowHandle(), ETDT_ENABLETAB);
       EnableThemeDialogTexture(page_my_info.GetWindowHandle(), ETDT_ENABLETAB);
       EnableThemeDialogTexture(page_local_info.GetWindowHandle(), ETDT_ENABLETAB);
+      EnableThemeDialogTexture(page_songs_info.GetWindowHandle(), ETDT_ENABLETAB);
       break;
     case AnimeDialogMode::NowPlaying:
       break;
@@ -145,7 +150,7 @@ INT_PTR AnimeDialog::DialogProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lPar
       if (hwnd_control == GetDlgItem(IDC_EDIT_ANIME_TITLE)) {
         dc.SetTextColor(ui::kColorMainInstruction);
       } else {
-        dc.SetTextColor(::GetSysColor(COLOR_WINDOWTEXT));
+        dc.SetTextColor(ui::dark::SysColor(COLOR_WINDOWTEXT));
       }
       dc.DetachDc();
       if (hwnd_control == GetDlgItem(IDC_EDIT_ANIME_TITLE))
@@ -160,9 +165,9 @@ INT_PTR AnimeDialog::DialogProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lPar
         win::Rect rect = dis->rcItem;
         win::Dc dc = dis->hDC;
         // Paint border
-        dc.FillRect(rect, ::GetSysColor(COLOR_ACTIVEBORDER));
+        dc.FillRect(rect, ui::dark::SysColor(COLOR_ACTIVEBORDER));
         rect.Inflate(-1, -1);
-        dc.FillRect(rect, ::GetSysColor(COLOR_WINDOW));
+        dc.FillRect(rect, ui::dark::SysColor(COLOR_WINDOW));
         rect.Inflate(-1, -1);
         // Paint image
         if (const auto image = ui::image_db.GetImage(anime_id_)) {
@@ -174,7 +179,7 @@ INT_PTR AnimeDialog::DialogProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lPar
         } else {
           dc.EditFont(nullptr, 64, TRUE);
           dc.SetBkMode(TRANSPARENT);
-          dc.SetTextColor(::GetSysColor(COLOR_ACTIVEBORDER));
+          dc.SetTextColor(ui::dark::SysColor(COLOR_ACTIVEBORDER));
           dc.DrawText(L"?", 1, rect, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
           DeleteObject(dc.DetachFont());
         }
@@ -281,7 +286,7 @@ void AnimeDialog::OnPaint(HDC hdc, LPPAINTSTRUCT lpps) {
 
   // Paint background
   rect.Copy(lpps->rcPaint);
-  dc.FillRect(rect, ::GetSysColor(COLOR_WINDOW));
+  dc.FillRect(rect, ui::dark::SysColor(COLOR_WINDOW));
 }
 
 void AnimeDialog::OnSize(UINT uMsg, UINT nType, SIZE size) {
@@ -313,6 +318,7 @@ BOOL AnimeDialog::PreTranslateMessage(MSG* pMsg) {
       case VK_F5:
         page_my_info.Refresh(anime_id_);
         page_local_info.Refresh(anime_id_);
+        page_songs_info.Refresh(anime_id_);
         page_series_info.Refresh(anime_id_, false);
         if (anime::IsValidId(anime_id_)) {
           UpdateTitle(true);
@@ -420,8 +426,11 @@ void AnimeDialog::GoToPreviousTab() {
     case AnimePageType::LocalInfo:
       SetCurrentPage(AnimePageType::MyInfo);
       break;
-    default:
+    case AnimePageType::Songs:
       SetCurrentPage(AnimePageType::LocalInfo);
+      break;
+    default:
+      SetCurrentPage(AnimePageType::Songs);
       break;
   }
 }
@@ -433,6 +442,9 @@ void AnimeDialog::GoToNextTab() {
       break;
     case AnimePageType::MyInfo:
       SetCurrentPage(AnimePageType::LocalInfo);
+      break;
+    case AnimePageType::LocalInfo:
+      SetCurrentPage(AnimePageType::Songs);
       break;
     default:
       SetCurrentPage(AnimePageType::SeriesInfo);
@@ -481,6 +493,7 @@ void AnimeDialog::SetCurrentPage(AnimePageType index) {
       image_label_.Hide();
       page_my_info.Hide();
       page_local_info.Hide();
+      page_songs_info.Hide();
       page_series_info.Hide();
       sys_link_.Show();
       break;
@@ -488,6 +501,7 @@ void AnimeDialog::SetCurrentPage(AnimePageType index) {
       image_label_.Show();
       page_my_info.Hide();
       page_local_info.Hide();
+      page_songs_info.Hide();
       page_series_info.Show();
       sys_link_.Show(mode_ == AnimeDialogMode::NowPlaying || !anime_in_list);
       break;
@@ -495,6 +509,7 @@ void AnimeDialog::SetCurrentPage(AnimePageType index) {
       image_label_.Show();
       page_series_info.Hide();
       page_local_info.Hide();
+      page_songs_info.Hide();
       page_my_info.Show();
       sys_link_.Hide();
       break;
@@ -502,14 +517,25 @@ void AnimeDialog::SetCurrentPage(AnimePageType index) {
       image_label_.Show();
       page_series_info.Hide();
       page_my_info.Hide();
+      page_songs_info.Hide();
       page_local_info.Show();
       page_local_info.EnsureFiles();
+      sys_link_.Hide();
+      break;
+    case AnimePageType::Songs:
+      image_label_.Show();
+      page_series_info.Hide();
+      page_my_info.Hide();
+      page_local_info.Hide();
+      page_songs_info.Show();
+      page_songs_info.EnsureLoaded();
       sys_link_.Hide();
       break;
     case AnimePageType::NotRecognized:
       image_label_.Show();
       page_my_info.Hide();
       page_local_info.Hide();
+      page_songs_info.Hide();
       page_series_info.Hide();
       sys_link_.Show();
       break;
@@ -530,6 +556,9 @@ void AnimeDialog::SetCurrentPage(AnimePageType index) {
           break;
         case AnimePageType::LocalInfo:
           page_local_info.SetFocus();
+          break;
+        case AnimePageType::Songs:
+          page_songs_info.SetFocus();
           break;
         case AnimePageType::NotRecognized:
           sys_link_.SetFocus();
@@ -782,6 +811,7 @@ void AnimeDialog::Refresh(bool image, bool series_info, bool my_info, bool conne
   if (my_info) {
     page_my_info.Refresh(anime_id_);
     page_local_info.Refresh(anime_id_);
+    page_songs_info.Refresh(anime_id_);
   }
   SetCurrentPage(current_page_);
 
@@ -860,6 +890,7 @@ void AnimeDialog::UpdateControlPositions(const SIZE* size) {
   page_series_info.SetPosition(nullptr, rect_page);
   page_my_info.SetPosition(nullptr, rect_page);
   page_local_info.SetPosition(nullptr, rect_page);
+  page_songs_info.SetPosition(nullptr, rect_page);
 }
 
 void AnimeDialog::UpdateTitle(bool refreshing) {

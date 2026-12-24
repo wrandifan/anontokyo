@@ -37,6 +37,7 @@
 #include "taiga/http.h"
 #include "taiga/settings.h"
 #include "track/recognition.h"
+#include "ui/avatar.h"
 #include "ui/translate.h"
 #include "ui/dlg/dlg_anime_list.h"
 #include "ui/dlg/dlg_main.h"
@@ -364,6 +365,8 @@ int ParseMediaListObject(const Json& json) {
 
 void ParseUserObject(const Json& json) {
   Account::set_username(JsonReadStr(json, "name"));
+  if (const auto avatar = json.find("avatar"); avatar != json.end() && avatar->is_object())
+    ui::SetAvatarUrl(JsonReadStr(*avatar, "medium"));
   Account::set_rating_system(
       JsonReadStr(json["mediaListOptions"], "scoreFormat"));
 

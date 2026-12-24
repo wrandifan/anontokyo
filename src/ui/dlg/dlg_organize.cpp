@@ -41,8 +41,12 @@
 #include "media/anime_util.h"
 #include "organize/anilist_catalog.h"
 #include "organize/catalog.h"
+#include "organize/deluge.h"
 #include "organize/matcher.h"
+#include "organize/operation_lock.h"
+#include "organize/local_files.h"
 #include "organize/path_map.h"
+#include "organize/text.h"
 #include "organize/relations.h"
 #include "taiga/path.h"
 #include "taiga/resource.h"
@@ -64,7 +68,9 @@ namespace {
 
 namespace fs = std::filesystem;
 
-enum Mode { kOrganize = 0, kFix = 1, kDedupe = 2, kMissing = 3, kAudit = 4 };
+Json LoadOrganizerJson();  // defined further down
+
+enum Mode { kOrganize = 0, kFix = 1, kDedupe = 2, kMissing = 3, kAudit = 4, kHealth = 5 };
 
 const wchar_t* ModeName(int mode) {
   switch (mode) {
@@ -96,6 +102,7 @@ struct Outcome {
   std::wstring error;
   fs::path undo_file;
   std::vector<organize::Move> applied;  // from = where it is now, to = where it was
+  size_t pruned = 0;                    // empty source folders removed after the moves
 };
 
 // Runs on a worker thread. `apply` moves the files (each move logged first).
@@ -139,6 +146,7 @@ Outcome RunMode(int mode, bool apply, const std::wstring& root, const std::wstri
   if (apply) {
     std::wstring error;
     organize::UndoLog::Load(undo_file, &out.applied, &error);
+    out.pruned = organize::PruneMovedSources(root);  // the batch folders the files came out of
   }
   return out;
 }
@@ -177,6 +185,7 @@ BOOL OrganizeDialog::OnInitDialog() {
   AddComboString(IDC_COMBO_ORGANIZE_MODE, L"Move duplicate episodes aside");
   AddComboString(IDC_COMBO_ORGANIZE_MODE, L"Report: missing episodes (read only)");
   AddComboString(IDC_COMBO_ORGANIZE_MODE, L"Report: folder names vs AniList (read only)");
+  AddComboString(IDC_COMBO_ORGANIZE_MODE, L"Library health: summary from your list (instant, read only)");
   SetComboSelection(IDC_COMBO_ORGANIZE_MODE, 0);
 
   CheckDlgButton(IDC_CHECK_ORGANIZE_AUTO, GetAutoOrganize());
@@ -219,12 +228,66 @@ BOOL OrganizeDialog::OnCommand(WPARAM wParam, LPARAM lParam) {
 
 void OrganizeDialog::SetBusy(bool busy, const std::wstring& status) {
   busy_ = busy;
+  if (!IsWindow()) return;  // closed while a worker was running
   EnableDlgItem(IDC_BUTTON_ORGANIZE_PREVIEW, !busy);
   EnableDlgItem(IDC_BUTTON_ORGANIZE_UNDO, !busy);
   EnableDlgItem(IDC_COMBO_ORGANIZE_MODE, !busy);
   EnableDlgItem(IDC_BUTTON_ORGANIZE_APPLY, !busy && previewed_);
   EnableDlgItem(IDCANCEL, !busy);
   SetDlgItemText(IDC_STATIC_ORGANIZE_INFO, status.c_str());
+}
+
+// An instant overview from what the program already knows (your list, the linked folders and the
+// episodes the last library scan found): nothing is read from disk or the network here.
+std::vector<std::wstring> HealthLines() {
+  std::vector<std::wstring> lines, unlinked, incomplete;
+  int linked = 0, missing_total = 0, bad_folder = 0, in_list = 0;
+  for (const auto& [id, item] : anime::db.items) {
+    if (!item.IsInList()) continue;
+    const auto status = item.GetMyStatus();
+    if (status == anime::MyStatus::Dropped) continue;
+    ++in_list;
+    const auto folder = item.GetFolder();
+    const bool wanted = status == anime::MyStatus::Watching || status == anime::MyStatus::OnHold ||
+                        status == anime::MyStatus::Completed;
+    if (folder.empty()) {
+      if (status == anime::MyStatus::Watching) unlinked.push_back(item.GetTitle());
+      continue;
+    }
+    ++linked;
+    std::error_code ec;
+    if (!fs::is_directory(folder, ec)) { ++bad_folder; continue; }
+    if (!wanted) continue;
+    int expected = anime::EstimateLastAiredEpisodeNumber(item);
+    if (const int total = item.GetEpisodeCount(); total > 0) expected = std::min(expected, total);
+    if (expected <= 0) continue;
+    std::vector<int> missing;
+    for (int n = 1; n <= expected; ++n)
+      if (!item.IsEpisodeAvailable(n)) missing.push_back(n);
+    if (missing.empty()) continue;
+    missing_total += static_cast<int>(missing.size());
+    incomplete.push_back(item.GetTitle() + L": missing " + organize::FormatEpisodeRanges(missing) + L" (of " + std::to_wstring(expected) + L")");
+  }
+  lines.push_back(L"Your list: " + std::to_wstring(in_list) + L" entries (without Dropped); " + std::to_wstring(linked) + L" have a folder linked.");
+  lines.push_back(std::to_wstring(incomplete.size()) + L" show(s) with missing episodes (" + std::to_wstring(missing_total) +
+                  L" episodes), " + std::to_wstring(unlinked.size()) + L" Watching show(s) without a folder, " +
+                  std::to_wstring(bad_folder) + L" linked folder(s) that cannot be found.");
+  if (DlgReview.IsWindow() || DlgReview.GetOpenCount() > 0)
+    lines.push_back(L"Review page: " + std::to_wstring(DlgReview.GetOpenCount()) + L" open item(s) from the last scan.");
+  lines.push_back(L"(Episodes are those found by the last library scan; use Scan library on the Review page to refresh.)");
+  if (!incomplete.empty()) {
+    lines.push_back(L"");
+    lines.push_back(L"Missing episodes:");
+    std::sort(incomplete.begin(), incomplete.end());
+    for (const auto& line : incomplete) lines.push_back(L"  " + line);
+  }
+  if (!unlinked.empty()) {
+    lines.push_back(L"");
+    lines.push_back(L"Watching, no folder linked:");
+    std::sort(unlinked.begin(), unlinked.end());
+    for (const auto& title : unlinked) lines.push_back(L"  " + title);
+  }
+  return lines;
 }
 
 void OrganizeDialog::ShowItems(const organize::Plan& plan) {
@@ -251,6 +314,13 @@ void OrganizeDialog::Preview() {
   const int mode = static_cast<int>(GetComboSelection(IDC_COMBO_ORGANIZE_MODE));
   previewed_ = false;
   list_.DeleteAllItems();
+  if (mode == kHealth) {
+    organize::Plan plan;
+    plan.log = HealthLines();
+    ShowItems(plan);
+    SetDlgItemText(IDC_STATIC_ORGANIZE_INFO, L"Library health ready. Nothing is changed by reports.");
+    return;
+  }
   SetBusy(true, L"Working out the plan (matching names against AniList can take a while)...");
   SetTask(L"organize", L"Organize: previewing...");
 
@@ -276,6 +346,21 @@ void OrganizeDialog::Preview() {
   }).detach();
 }
 
+// Removes the torrents of files that were just moved from Deluge (files stay), if the person asked for it.
+void RemoveMovedFromDeluge(const std::vector<organize::Move>& applied) {
+  if (applied.empty() || !organize::DelugeEnabled() || !LoadOrganizerJson().value("deluge_remove_moved", false)) return;
+  std::vector<fs::path> originals;
+  for (const auto& entry : applied) originals.push_back(entry.to);  // `to` = where the file was before
+  std::thread([originals]() {
+    std::wstring error;
+    const int removed = organize::DelugeRemoveFinishedFor(originals, &error);
+    PostToUi([removed, error]() {
+      if (!error.empty()) ChangeStatusText(L"Deluge: could not remove finished torrents ({})"_format(error));
+      else if (removed) ChangeStatusText(L"Removed {} finished torrent(s) from Deluge (files kept)."_format(removed));
+    });
+  }).detach();
+}
+
 void OrganizeDialog::Apply() {
   if (!previewed_) return;
   const auto folders = taiga::settings.GetLibraryFolders();
@@ -286,6 +371,11 @@ void OrganizeDialog::Apply() {
                                 L"every move is logged so you can undo the run."_format(name);
   if (::MessageBox(GetWindowHandle(), question.c_str(), L"Organize", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
 
+  auto token = organize::OperationToken::TryAcquire(L"Organize");
+  if (!token) {
+    SetDlgItemText(IDC_STATIC_ORGANIZE_INFO, (L"Another operation is running (" + organize::OperationToken::Holder() + L"). Try again when it is done.").c_str());
+    return;
+  }
   previewed_ = false;
   SetBusy(true, L"Applying...");
   SetTask(L"organize", L"Organize: applying...");
@@ -294,13 +384,15 @@ void OrganizeDialog::Apply() {
   const std::wstring cache = DataFile(L"anilist_cache.json");
   const auto stamp = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
   const fs::path undo_file = fs::path(DataFile(L"undo")) / (std::wstring(name) + L"-" + std::to_wstring(stamp) + L".json");
-  std::thread([this, mode, root, relations, cache, undo_file]() {
+  std::thread([this, mode, root, relations, cache, undo_file, token = std::move(token)]() mutable {
     auto outcome = std::make_shared<Outcome>(RunMode(mode, true, root, relations, cache, undo_file));
     PostToUi([this, outcome]() {
       EndTask(L"organize");
       Relink(outcome->applied, false);
+      RemoveMovedFromDeluge(outcome->applied);
       const auto moved = outcome->applied.size();
       std::wstring text = L"Done: {} move(s)."_format(moved);
+      if (outcome->pruned) text += L" Removed {} empty folder(s)."_format(outcome->pruned);
       if (moved) text += L" Undo log: " + outcome->undo_file.filename().wstring();
       SetBusy(false, text);
       list_.DeleteAllItems();
@@ -347,6 +439,15 @@ std::vector<std::wstring> ListSetting(const Json& json, const char* key) {
 
 void ApplyOrganizerSettings(organize::Options& options) {
   const auto json = LoadOrganizerJson();
+  // Files still being downloaded are left alone (0 minutes turns this off)
+  organize::SetDownloadGuard(std::max(0, json.value("download_idle_minutes", 5)) * 60);
+  // Empty folders left behind by a move (a torrent's own folder, say) are removed afterwards
+  organize::SetPruneEmptyFolders(json.value("prune_empty_folders", true));
+  // Torrents Deluge reports as unfinished are left alone too (empty address = off)
+  organize::SetDeluge({json.value("deluge_url", std::string()), json.value("deluge_password", std::string()),
+                       json.value("deluge_hold_seeding", false)});
+  // Torrents are sent to Deluge with a download folder inside this path (empty = use the watch folder)
+  organize::SetDelugeLibraryPath(json.value("deluge_library_path", std::string()));
   if (const auto groups = ListSetting(json, "preferred_groups"); !groups.empty())
     options.preferred_groups = groups;
   for (const auto& folder : ListSetting(json, "skip_folders")) options.skip_folders.insert(folder);
@@ -354,11 +455,20 @@ void ApplyOrganizerSettings(organize::Options& options) {
 
 // Release-group order for duplicates, folders to skip, auto-organize interval.
 void OrganizeDialog::Settings() {
-  enum : UINT { kGroups = 1, kSkip = 2, kInterval = 3 };
+  enum : UINT { kGroups = 1, kSkip = 2, kInterval = 3, kIdle = 4, kDeluge = 5, kAutoSubs = 6, kDelugeSend = 7, kHoldSeeding = 8, kRemoveMoved = 9 };
   HMENU menu = ::CreatePopupMenu();
   ::AppendMenu(menu, MF_STRING, kGroups, L"Preferred release groups for duplicates...");
   ::AppendMenu(menu, MF_STRING, kSkip, L"Folders to skip...");
   ::AppendMenu(menu, MF_STRING, kInterval, L"Auto-organize interval...");
+  ::AppendMenu(menu, MF_STRING, kIdle, L"Wait after a download changes...");
+  ::AppendMenu(menu, MF_STRING, kDeluge, L"Deluge connection...");
+  ::AppendMenu(menu, MF_STRING | (LoadOrganizerJson().value("deluge_hold_seeding", false) ? MF_CHECKED : 0), kHoldSeeding,
+               L"Leave files of torrents still in Deluge (seeding) alone");
+  ::AppendMenu(menu, MF_STRING | (LoadOrganizerJson().value("deluge_remove_moved", false) ? MF_CHECKED : 0), kRemoveMoved,
+               L"Remove finished torrents from Deluge after their files are filed");
+  ::AppendMenu(menu, MF_STRING, kDelugeSend, L"Send torrents to Deluge (library path on the NAS)...");
+  ::AppendMenu(menu, MF_STRING | (LoadOrganizerJson().value("auto_subs", false) ? MF_CHECKED : 0), kAutoSubs,
+               L"Fetch Japanese subtitles for auto-organized files");
   RECT rc{};
   ::GetWindowRect(GetDlgItem(IDC_BUTTON_ORGANIZE_SETTINGS), &rc);
   const UINT choice = ::TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, rc.left, rc.bottom, 0,
@@ -388,6 +498,102 @@ void OrganizeDialog::Settings() {
     if (dlg.result != IDOK) return;
     json["skip_folders"] = Json::array();
     for (const auto& g : SplitList(dlg.text)) json["skip_folders"].push_back(WstrToStr(g));
+  } else if (choice == kRemoveMoved) {
+    json["deluge_remove_moved"] = !json.value("deluge_remove_moved", false);
+    SaveToFile(json.dump(1), DataFile(L"organizer.json"));
+    SetDlgItemText(IDC_STATIC_ORGANIZE_INFO,
+                   json["deluge_remove_moved"].get<bool>()
+                       ? L"After a run, the finished torrents whose files were filed are removed from Deluge. The files stay on disk."
+                       : L"Torrents stay in Deluge after their files are filed.");
+    return;
+  } else if (choice == kHoldSeeding) {
+    json["deluge_hold_seeding"] = !json.value("deluge_hold_seeding", false);
+    SaveToFile(json.dump(1), DataFile(L"organizer.json"));
+    organize::SetDeluge({json.value("deluge_url", std::string()), json.value("deluge_password", std::string()),
+                         json["deluge_hold_seeding"].get<bool>()});
+    SetDlgItemText(IDC_STATIC_ORGANIZE_INFO,
+                   json["deluge_hold_seeding"].get<bool>()
+                       ? L"Files of every torrent that is still in Deluge are left where they are (until you remove the torrent there)."
+                       : L"Only torrents that are not finished are left alone.");
+    return;
+  } else if (choice == kDelugeSend) {
+    std::string suggestion = json.value("deluge_library_path", std::string());
+    std::wstring problem;
+    const auto folders = taiga::settings.GetLibraryFolders();
+    if (suggestion.empty() && !folders.empty() && organize::DelugeEnabled()) {
+      const HCURSOR previous = ::SetCursor(::LoadCursor(nullptr, IDC_WAIT));
+      suggestion = organize::DelugeSuggestLibraryPath(folders.front(), &problem);
+      if (suggestion.empty()) suggestion = organize::DelugeDefaultDownloadFolder();
+      ::SetCursor(previous);
+    }
+    dlg.title = L"Send torrents to Deluge";
+    dlg.info = L"The folder on the NAS (as Deluge sees it, e.g. /mnt/pool/smoge/anime) that is your first library folder. "
+               L"Torrents are then sent to Deluge directly and saved in the show's folder there. Leave empty to keep using the watch folder:";
+    dlg.text = StrToWstr(suggestion);
+    dlg.Show(GetWindowHandle());
+    if (dlg.result != IDOK) return;
+    std::wstring path = dlg.text;
+    Trim(path);
+    json["deluge_library_path"] = WstrToStr(path);
+    SaveToFile(json.dump(1), DataFile(L"organizer.json"));
+    organize::SetDelugeLibraryPath(WstrToStr(path));
+    SetDlgItemText(IDC_STATIC_ORGANIZE_INFO,
+                   path.empty() ? L"Torrents go to the watch folder as before."
+                                : (organize::DelugeEnabled() ? L"Saved. Downloaded torrents are now sent to Deluge."
+                                                              : L"Saved, but the Deluge connection is not set up yet (Deluge connection...)."));
+    return;
+  } else if (choice == kAutoSubs) {
+    json["auto_subs"] = !json.value("auto_subs", false);
+    SaveToFile(json.dump(1), DataFile(L"organizer.json"));
+    SetDlgItemText(IDC_STATIC_ORGANIZE_INFO,
+                   json["auto_subs"].get<bool>()
+                       ? L"After each automatic run, Hato fetches Japanese subtitles for the new videos (needs the jimaku.cc key saved once via Fetch JA subs...)."
+                       : L"Automatic runs no longer fetch subtitles.");
+    return;
+  } else if (choice == kDeluge) {
+    dlg.title = L"Deluge WebUI";
+    dlg.info = L"Address of the Deluge WebUI, e.g. http://192.168.1.138:8112. Files of torrents that are not finished are left alone. Leave empty to turn this off:";
+    dlg.text = StrToWstr(json.value("deluge_url", std::string()));
+    dlg.Show(GetWindowHandle());
+    if (dlg.result != IDOK) return;
+    std::wstring address = dlg.text;
+    Trim(address);
+    json["deluge_url"] = WstrToStr(address);
+    if (!address.empty()) {
+      if (address.find(L"://") == std::wstring::npos) json["deluge_url"] = "http://" + WstrToStr(address);
+      InputDialog pass;
+      pass.title = L"Deluge WebUI password";
+      pass.info = L"The WebUI password (Deluge's default is \"deluge\"). It is stored in anontokyo's data folder on this PC:";
+      pass.SetPassword(true);
+      pass.Show(GetWindowHandle());
+      if (pass.result != IDOK) return;
+      json["deluge_password"] = WstrToStr(pass.text);
+    } else {
+      json["deluge_password"] = "";
+    }
+    SaveToFile(json.dump(1), DataFile(L"organizer.json"));
+    organize::SetDeluge({json.value("deluge_url", std::string()), json.value("deluge_password", std::string()),
+                         json.value("deluge_hold_seeding", false)});
+    if (!organize::DelugeEnabled()) {
+      SetDlgItemText(IDC_STATIC_ORGANIZE_INFO, L"Deluge check is off.");
+      return;
+    }
+    SetDlgItemText(IDC_STATIC_ORGANIZE_INFO, L"Saved. Testing the connection to Deluge...");
+    const HCURSOR previous = ::SetCursor(::LoadCursor(nullptr, IDC_WAIT));
+    const auto status = organize::RefreshDeluge();
+    ::SetCursor(previous);
+    SetDlgItemText(IDC_STATIC_ORGANIZE_INFO,
+                   status.ok ? (L"Connected to Deluge: " + std::to_wstring(status.unfinished) + L" unfinished torrent(s), " +
+                                std::to_wstring(status.files) + L" file(s) held back.").c_str()
+                             : (L"Could not use Deluge: " + status.error).c_str());
+    return;
+  } else if (choice == kIdle) {
+    dlg.title = L"Files being downloaded";
+    dlg.info = L"A video is left alone while it changed less than this many minutes ago, has a download control file next to it (.aria2, .part, .!qB) or is open in another program. 0 turns this off:";
+    dlg.SetNumbers(true, 0, 240, json.value("download_idle_minutes", 5));
+    dlg.Show(GetWindowHandle());
+    if (dlg.result != IDOK) return;
+    json["download_idle_minutes"] = std::max(0, _wtoi(dlg.text.c_str()));
   } else {
     dlg.title = L"Auto-organize interval";
     dlg.info = L"Minutes between checks for new files (while anontokyo is running):";
@@ -418,10 +624,15 @@ void OrganizeDialog::Undo() {
                                 L"missing or whose old place is taken is left alone."_format(log_file.filename().wstring());
   if (::MessageBox(GetWindowHandle(), question.c_str(), L"Organize", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
 
+  auto token = organize::OperationToken::TryAcquire(L"Organize undo");
+  if (!token) {
+    SetDlgItemText(IDC_STATIC_ORGANIZE_INFO, (L"Another operation is running (" + organize::OperationToken::Holder() + L"). Try again when it is done.").c_str());
+    return;
+  }
   previewed_ = false;
   SetBusy(true, L"Undoing...");
   SetTask(L"organize", L"Organize: undoing...");
-  std::thread([this, log_file]() {
+  std::thread([this, log_file, token = std::move(token)]() mutable {
     std::vector<organize::Move> entries;
     std::wstring error;
     organize::UndoLog::Load(log_file, &entries, &error);
@@ -463,7 +674,12 @@ void RunAutoOnce() {
   const std::wstring root = folders.front();
   const std::wstring relations = taiga::GetPath(taiga::Path::DatabaseAnimeRelations);
   const std::wstring cache = DataFile(L"anilist_cache.json");
-  std::thread([root, relations, cache]() {
+  auto token = organize::OperationToken::TryAcquire(L"Auto-organize");
+  if (!token) {  // something else is moving files: try again next time
+    auto_running = false;
+    return;
+  }
+  std::thread([root, relations, cache, token = std::move(token)]() mutable {
     std::error_code ec;
     if (!fs::exists(root, ec)) {  // share not connected
       auto_running = false;
@@ -486,7 +702,18 @@ void RunAutoOnce() {
     auto outcome = std::make_shared<Outcome>(RunMode(kOrganize, true, root, relations, cache, undo_file));
     PostToUi([outcome]() {
       Relink(outcome->applied, false);
+      RemoveMovedFromDeluge(outcome->applied);
       const auto moved = outcome->applied.size();
+      if (moved && LoadOrganizerJson().value("auto_subs", false)) {
+        // New videos only (subtitle files that came along are skipped); nothing is asked, nothing popped up
+        std::vector<std::wstring> videos;
+        for (const auto& entry : outcome->applied) {
+          std::error_code ec;
+          if (organize::IsVideoExt(organize::SplitExt(entry.from.filename().wstring()).second) && fs::exists(entry.from, ec))
+            videos.push_back(entry.from.wstring());
+        }
+        if (!videos.empty()) ui::FetchJapaneseSubtitles(videos, nullptr, {}, true);
+      }
       if (moved) {
         ChangeStatusText(L"Auto-organize: filed {} new file(s). Undo log: {}"_format(moved, outcome->undo_file.filename().wstring()));
         ::ScanAvailableEpisodes(true);  // links folders of new shows, marks episodes available

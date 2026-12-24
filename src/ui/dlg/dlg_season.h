@@ -76,6 +76,7 @@ private:
   win::Window cancel_button_;
   win::Rebar rebar_;
   win::Toolbar toolbar_;
+  bool on_device_only_ = false;  // list only the shows that have a folder or files on disk
   win::Tooltip tooltips_;
 
   int hot_item_;

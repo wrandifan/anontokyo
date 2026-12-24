@@ -20,6 +20,7 @@
 
 #include <windows/win/common_dialogs.h>
 
+#include "ui/dark_mode.h"
 #include "base/file.h"
 #include "base/format.h"
 #include "base/string.h"
@@ -35,6 +36,7 @@
 #include "track/feed_filter_manager.h"
 #include "track/recognition.h"
 #include "ui/dlg/dlg_anime_info.h"
+#include "ui/dlg/dlg_torrent.h"
 #include "ui/dlg/dlg_anime_info_page.h"
 #include <sstream>
 #include "ui/command.h"
@@ -185,14 +187,23 @@ BOOL PageBaseInfo::OnInitDialog() {
 INT_PTR PageBaseInfo::DialogProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
   switch (uMsg) {
     case WM_CTLCOLORSTATIC: {
-      if (!parent->IsTabVisible()) {
+      if (!parent->IsTabVisible() || ui::dark::Enabled()) {
         win::Dc dc = reinterpret_cast<HDC>(wParam);
         HWND hwnd_control = reinterpret_cast<HWND>(lParam);
         dc.SetBkMode(TRANSPARENT);
+        dc.SetTextColor(ui::dark::SysColor(COLOR_WINDOWTEXT));
         dc.DetachDc();
         if (hwnd_control == GetDlgItem(IDC_EDIT_ANIME_ALT))
           return reinterpret_cast<INT_PTR>(Theme.GetBackgroundBrush());
-        return reinterpret_cast<INT_PTR>(::GetSysColorBrush(COLOR_WINDOW));
+        static HBRUSH page_brush = nullptr;
+        static COLORREF page_color = CLR_INVALID;
+        const COLORREF wanted = ui::dark::Enabled() ? ui::dark::SysColor(COLOR_3DFACE) : ui::dark::SysColor(COLOR_WINDOW);
+        if (page_color != wanted) {
+          if (page_brush) ::DeleteObject(page_brush);
+          page_brush = ::CreateSolidBrush(wanted);
+          page_color = wanted;
+        }
+        return reinterpret_cast<INT_PTR>(page_brush);
       }
       break;
     }
@@ -210,8 +221,10 @@ void PageBaseInfo::OnPaint(HDC hdc, LPPAINTSTRUCT lpps) {
 
   // Paint background
   rect.Copy(lpps->rcPaint);
-  if (!parent->IsTabVisible())
-    dc.FillRect(rect, ::GetSysColor(COLOR_WINDOW));
+  if (ui::dark::Enabled())
+    dc.FillRect(rect, ui::dark::SysColor(COLOR_3DFACE));  // same colour as the labels on it
+  else if (!parent->IsTabVisible())
+    dc.FillRect(rect, ui::dark::SysColor(COLOR_WINDOW));
 
   // Paint header lines
   for (int i = 0; i < 3; i++) {
@@ -220,9 +233,9 @@ void PageBaseInfo::OnPaint(HDC hdc, LPPAINTSTRUCT lpps) {
     header.GetWindowRect(GetWindowHandle(), &rect_header);
     rect_header.top = rect_header.bottom + 3;
     rect_header.bottom =  rect_header.top + 1;
-    dc.FillRect(rect_header, ::GetSysColor(COLOR_ACTIVEBORDER));
+    dc.FillRect(rect_header, ui::dark::SysColor(COLOR_ACTIVEBORDER));
     rect_header.Offset(0, 1);
-    dc.FillRect(rect_header, ::GetSysColor(COLOR_WINDOW));
+    dc.FillRect(rect_header, ui::dark::SysColor(COLOR_WINDOW));
     header.SetWindowHandle(nullptr);
   }
 }
@@ -706,11 +719,14 @@ void PageLocalInfo::RefreshFiles() {
   const std::wstring folder = GetDlgItemText(IDC_EDIT_ANIME_FOLDER);
 
   std::vector<organize::LocalFile> files;
-  if (anime_item && !folder.empty() && FolderExists(folder))
+  const bool is_root = !folder.empty() && anime::IsLibraryRootFolder(folder);
+  if (anime_item && !folder.empty() && !is_root && FolderExists(folder))
     files = organize::ScanLocalFiles(folder);
 
   HWND list = GetDlgItem(IDC_LIST_LOCAL_FILES);
-  if (!columns_added_) {
+  // The dialog (and so this list) is created anew each time it opens, while this object lives on:
+  // look at the list itself, not at a flag.
+  if (Header_GetItemCount(ListView_GetHeader(list)) == 0) {
     ListView_SetExtendedListViewStyle(list, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
     const struct {
       const wchar_t* text;
@@ -724,21 +740,47 @@ void PageLocalInfo::RefreshFiles() {
       column.cx = ScaleX(c.width);
       ListView_InsertColumn(list, index++, &column);
     }
-    columns_added_ = true;
   }
   files_ = files;
   FillFileList(files);
+
+  // Which episodes are missing? Compared with the aired count (or the total once finished).
+  std::wstring missing_text;
+  missing_.clear();
+  if (anime_item && !files.empty()) {
+    const int total = anime_item->GetEpisodeCount();
+    const int aired = anime::EstimateLastAiredEpisodeNumber(*anime_item);
+    const int expected = aired > 0 ? (total > 0 ? std::min(aired, total) : aired) : total;
+    if (expected > 0) {
+      std::vector<std::wstring> numbers;
+      for (const auto& file : files) numbers.push_back(file.episode);
+      bool differs = false;
+      const auto missing = organize::MissingEpisodes(numbers, expected, &differs);
+      if (differs)
+        missing_text = L"Episode check skipped: these files are numbered differently from AniList.";
+      else if (missing.empty())
+        missing_text = L"No episodes missing (1-" + std::to_wstring(expected) + L").";
+      else {
+        missing_ = missing;
+        missing_text = L"Missing episodes: " + organize::FormatEpisodeRanges(missing) + L"  (of " + std::to_wstring(expected) + L")";
+      }
+    }
+  }
+  SetDlgItemText(IDC_STATIC_LOCAL_MISSING, missing_text.c_str());
 
   const bool has_files = !files.empty();
   ::ShowWindow(GetDlgItem(IDC_BUTTON_LOCAL_FETCH), has_files ? SW_SHOW : SW_HIDE);
   ::ShowWindow(GetDlgItem(IDC_BUTTON_LOCAL_EMBED), has_files ? SW_SHOW : SW_HIDE);
   ::ShowWindow(list, has_files ? SW_SHOW : SW_HIDE);
+  ::ShowWindow(GetDlgItem(IDC_STATIC_LOCAL_MISSING), has_files ? SW_SHOW : SW_HIDE);
+  ::ShowWindow(GetDlgItem(IDC_BUTTON_LOCAL_SEARCH_MISSING), !missing_.empty() ? SW_SHOW : SW_HIDE);
   ::ShowWindow(GetDlgItem(IDC_STATIC_LOCAL_NONE), has_files ? SW_HIDE : SW_SHOW);
   ::ShowWindow(GetDlgItem(IDC_BUTTON_MATCH_FOLDER), has_files ? SW_HIDE : SW_SHOW);
   ::ShowWindow(GetDlgItem(IDC_BUTTON_LOCAL_TORRENTS), has_files ? SW_HIDE : SW_SHOW);
   if (!has_files) {
     const wchar_t* message =
         folder.empty() ? L"No local files: this anime is not linked to a folder."
+        : is_root ? L"The linked folder is the whole library, so it is not scanned. Choose the anime's own folder (Match folder...)."
         : FolderExists(folder) ? L"No video files found in the linked folder."
                                : L"The linked folder is not available (offline drive?).";
     SetDlgItemText(IDC_STATIC_LOCAL_NONE, message);
@@ -775,6 +817,16 @@ BOOL PageLocalInfo::OnCommand(WPARAM wParam, LPARAM lParam) {
     case IDC_BUTTON_LOCAL_TORRENTS: {
       ExecuteCommand(L"SearchTorrents()", 0, static_cast<LPARAM>(anime_id_));
       ::PostMessage(parent->GetWindowHandle(), WM_CLOSE, 0, 0);  // get the info window out of the way
+      return TRUE;
+    }
+
+    // Some episodes are missing: search the torrent source for them. One missing episode searches
+    // "<title> 07"; several search the title alone, so batches show up too.
+    case IDC_BUTTON_LOCAL_SEARCH_MISSING: {
+      if (missing_.empty()) return TRUE;
+      ui::DlgTorrent.Search(taiga::settings.GetTorrentDiscoverySearchUrl(), anime_id_,
+                            missing_.size() == 1 ? missing_.front() : 0);
+      ::PostMessage(parent->GetWindowHandle(), WM_CLOSE, 0, 0);
       return TRUE;
     }
 

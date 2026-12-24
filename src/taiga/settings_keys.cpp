@@ -132,6 +132,7 @@ void Settings::InitKeyMap() const {
       {AppSettingKey::AppConnectionNoRevoke, {"program/general/sslnorevoke", false}},
       {AppSettingKey::AppConnectionReuseActive, {"program/general/reuseconnections", true}},
       {AppSettingKey::AppInterfaceTheme, {"program/general/theme", std::wstring{L"Default"}}},
+      {AppSettingKey::AppInterfaceDarkMode, {"program/general/darkmode", std::wstring{L"system"}}},
       {AppSettingKey::AppInterfaceExternalLinks, {"program/general/externallinks", std::wstring{kDefaultExternalLinks}}},
 
       // Recognition
@@ -603,6 +604,14 @@ void Settings::SetAppInterfaceTheme(const std::wstring& theme) {
       set_value(AppSettingKey::AppInterfaceTheme, previous_theme);
     }
   }
+}
+
+std::wstring Settings::GetAppInterfaceDarkMode() const {
+  return value<std::wstring>(AppSettingKey::AppInterfaceDarkMode);
+}
+
+void Settings::SetAppInterfaceDarkMode(const std::wstring& mode) {
+  set_value(AppSettingKey::AppInterfaceDarkMode, mode);
 }
 
 std::wstring Settings::GetAppInterfaceExternalLinks() const {
@@ -1375,6 +1384,14 @@ void Settings::SetAnimeListColumn(const std::wstring& key,
     anime_list_columns_[key] = column;
     modified_ = true;
   }
+}
+
+std::vector<std::pair<int, std::wstring>> Settings::GetAnimeFolders() const {
+  std::lock_guard lock{mutex_};
+  std::vector<std::pair<int, std::wstring>> folders;
+  for (const auto& [id, settings] : anime_settings_)
+    if (!settings.folder.empty()) folders.emplace_back(id, settings.folder);
+  return folders;
 }
 
 std::wstring Settings::GetAnimeFolder(const int id) const {

@@ -10,6 +10,8 @@
 #define IDD_ANIME_INFO_PAGE03                   199
 #define IDD_REVIEW                              200
 #define IDD_SCHEDULE                            201
+#define IDD_HOME                                230
+#define IDD_LIBRARY                             231
 #define IDD_ORGANIZE                            202
 #define IDD_ANIME_LIST                          114
 #define IDD_FEED_CONDITION                      115
@@ -196,6 +198,16 @@
 #define IDC_BUTTON_REVIEW_MATCH                 1229
 #define IDC_CHECK_ORGANIZE_AUTO                 1230
 #define IDC_BUTTON_ORGANIZE_SETTINGS            1231
+#define IDC_STATIC_SONGS_STATUS                 1232
+#define IDC_BUTTON_SONGS_REFRESH                1233
+#define IDC_LIST_SONGS                          1234
+#define IDC_BUTTON_SONGS_AUDIO                  1235
+#define IDC_BUTTON_SONGS_VIDEO                  1236
+#define IDD_ANIME_INFO_PAGE04                   203
+#define IDC_STATIC_LOCAL_MISSING                1237
+#define IDC_BUTTON_LOCAL_SEARCH_MISSING         1238
+#define IDC_CHECK_CACHE5                        1239
+#define IDC_STATIC_CACHE5                       1240
 #define IDC_LIST_ADVANCED_SETTINGS              1106
 #define IDC_LIST_EVENT                          1107
 #define IDC_LIST_FEED_FILTER_ANIME              1108

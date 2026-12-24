@@ -46,6 +46,7 @@ public:
   void OnSize(UINT uMsg, UINT nType, SIZE size);
 
   void StartScan();
+  void ClearAll();  // empties the list and the dismissed items (Settings > Advanced > Cache)
   int GetOpenCount() const;
 
 private:
@@ -60,6 +61,7 @@ private:
   static std::wstring KeyOf(const organize::Finding& finding);
   int SelectedFinding() const;  // index into findings_, or -1
   void KeepOne();
+  void KeepMany(const std::vector<int>& indexes);
   void SelectAllRows();
   void Decide();  // pick a candidate / put in Unknown for a file with no confident match
   void FetchSubtitles();

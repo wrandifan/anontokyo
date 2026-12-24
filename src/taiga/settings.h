@@ -146,6 +146,9 @@ public:
   void SetAppConnectionReuseActive(const bool enabled);
   std::wstring GetAppInterfaceTheme() const;
   void SetAppInterfaceTheme(const std::wstring& theme);
+  // "system" (follow Windows), "light" or "dark"; read at startup
+  std::wstring GetAppInterfaceDarkMode() const;
+  void SetAppInterfaceDarkMode(const std::wstring& mode);
   std::wstring GetAppInterfaceExternalLinks() const;
   void SetAppInterfaceExternalLinks(const std::wstring& str);
 
@@ -341,6 +344,7 @@ public:
   void SetAnimeListColumn(const std::wstring& key, const AnimeListColumn& column);
 
   std::wstring GetAnimeFolder(const int id) const;
+  std::vector<std::pair<int, std::wstring>> GetAnimeFolders() const;  // every linked anime, id and folder
   void SetAnimeFolder(const int id, const std::wstring& folder);
   bool GetAnimeUseAlternative(const int id) const;
   void SetAnimeUseAlternative(const int id, const bool enabled);

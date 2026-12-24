@@ -2,6 +2,9 @@
   Viewer {
     id
     name
+    avatar {
+      medium
+    }
     mediaListOptions {
       scoreFormat
       animeList {

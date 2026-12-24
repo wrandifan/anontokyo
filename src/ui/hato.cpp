@@ -425,6 +425,17 @@ PairResult SyncPair(const HatoRun& run, long long entry, const std::wstring& fil
 
 // `groups` are tried in order for every video (at most 4); the first whose file
 // reaches the accept rate wins, otherwise the best measured one is shown.
+// An unattended run (auto-organize) answers every question itself and shows no message boxes.
+std::atomic<bool> g_unattended{false};
+
+int Ask(HWND owner, const std::wstring& text, const wchar_t* title) {
+  return g_unattended ? IDYES : ::MessageBox(owner, text.c_str(), title, MB_YESNO | MB_ICONQUESTION);
+}
+
+void Tell(HWND owner, const std::wstring& text, const wchar_t* title, UINT icon = MB_ICONINFORMATION) {
+  if (!g_unattended) ::MessageBox(owner, text.c_str(), title, MB_OK | icon);
+}
+
 void RunSourcePairs(std::shared_ptr<HatoRun> run, std::shared_ptr<JimakuInfo> info, std::vector<std::wstring> groups,
                     std::vector<std::wstring> videos, HWND owner, const wchar_t* title, std::function<void()> done) {
   const auto group = Join(groups, L", ");
@@ -473,12 +484,12 @@ void RunSourcePairs(std::shared_ptr<HatoRun> run, std::shared_ptr<JimakuInfo> in
       }
       if (accepted.empty()) {
         text += L"\nNothing reached {}%.\n"_format(static_cast<int>(kAcceptRate * 100));
-        ::MessageBox(owner, text.c_str(), title, MB_OK | MB_ICONINFORMATION);
+        Tell(owner, text, title);
         return done();
       }
       text += L"\nWrite {} subtitle(s) next to the videos (as .ja files)? Matches of {}% or more are accepted.\n"
               L"Play one to check the sync."_format(accepted.size(), static_cast<int>(kAcceptRate * 100));
-      if (::MessageBox(owner, text.c_str(), title, MB_YESNO | MB_ICONQUESTION) != IDYES)
+      if (Ask(owner, text, title) != IDYES)
         return done();
 
       std::vector<PairResult> todo;
@@ -498,7 +509,7 @@ void RunSourcePairs(std::shared_ptr<HatoRun> run, std::shared_ptr<JimakuInfo> in
           Progress(L"Hato: finished.");
           std::wstring text = L"Wrote {} of {} subtitle(s).\n"_format(written, total);
           if (!problems.empty()) text += L"\n" + problems;
-          ::MessageBox(owner, text.c_str(), title, MB_OK | MB_ICONINFORMATION);
+          Tell(owner, text, title);
           done();
         });
       }).detach();
@@ -580,18 +591,18 @@ void StartRun(std::shared_ptr<HatoRun> run, std::vector<std::wstring> videos,
       Progress(L"");
       const auto planned = plan->Count(L"PLANNED");
       if (!plan->error.empty() || planned == 0) {
-        ::MessageBox(owner, Describe(*plan, true).c_str(), title, MB_OK | MB_ICONINFORMATION);
+        Tell(owner, Describe(*plan, true), title);
         return done();
       }
       const auto question = Describe(*plan, true) + L"\n\nDownload them now? Subtitles are saved next to the videos as .ja files.";
-      if (::MessageBox(owner, question.c_str(), title, MB_YESNO | MB_ICONQUESTION) != IDYES)
+      if (Ask(owner, question, title) != IDYES)
         return done();
 
       std::thread([run, owner, title, done]() {
         auto result = std::make_shared<Summary>(RunHato(*run, false, true));
         PostToUi([result, owner, title, done]() {
           Progress(L"Hato: finished.");
-          ::MessageBox(owner, Describe(*result, false).c_str(), title, MB_OK | MB_ICONINFORMATION);
+          Tell(owner, Describe(*result, false), title);
           done();
         });
       }).detach();
@@ -601,71 +612,9 @@ void StartRun(std::shared_ptr<HatoRun> run, std::vector<std::wstring> videos,
 
 }  // namespace
 
-void FetchJapaneseSubtitles(const std::vector<std::wstring>& videos, std::function<void()> on_finished,
-                            const std::vector<std::wstring>& preferred_groups) {
-  const HWND owner = DlgMain.GetWindowHandle();
-  const wchar_t* title = L"Japanese subtitles";
-  if (busy.exchange(true)) {
-    ::MessageBox(owner, L"Hato is already running.", title, MB_OK | MB_ICONINFORMATION);
-    return;
-  }
-  const auto done = [on_finished]() {
-    busy = false;
-    if (on_finished) on_finished();
-  };
-
-  auto run = std::make_shared<HatoRun>();
-  run->exe = ExeDirectory() / L"hato" / L"hato-cli.exe";
-  run->root = fs::path(taiga::GetPath(taiga::Path::Data)) / L"hato";
-  run->on_finished = on_finished;
-  run->videos = videos;
-
-  std::error_code ec;
-  if (!fs::exists(run->exe, ec)) {
-    ::MessageBox(owner, (L"The Hato helper was not found:\n" + run->exe.wstring()).c_str(), title,
-                 MB_OK | MB_ICONWARNING);
-    return done();
-  }
-  if (videos.empty()) {
-    ::MessageBox(owner, L"There is nothing to fetch.", title, MB_OK | MB_ICONINFORMATION);
-    return done();
-  }
-
-  // Hato's key, settings and history live in anontokyo's own data\hato
-  run->work = run->root;
-  fs::create_directories(run->root, ec);
-  const bool shared = true;  // the per-run config below is built from our config.toml
-  const bool has_key = [&]() {
-    if (::GetEnvironmentVariableW(L"HATO_JIMAKU_KEY", nullptr, 0) > 0) return true;
-    std::error_code e2;
-    return fs::exists(run->root / L"key.txt", e2) && fs::file_size(run->root / L"key.txt", e2) > 0;
-  }();
-  if (!has_key) {
-    // Ask for the key right here and keep it in data\hato\key.txt
-    InputDialog dlg;
-    dlg.title = L"jimaku.cc API key";
-    dlg.info = L"Enter your jimaku.cc API key (from your jimaku.cc account page):";
-    dlg.SetPassword(true);
-    dlg.Show(owner);
-    auto key = dlg.text;
-    Trim(key);
-    if (dlg.result != IDOK || key.empty())
-      return done();
-    if (!SaveToFile(WstrToStr(key), (run->root / L"key.txt").wstring())) {
-      ::MessageBox(owner, L"Could not save the key.", title, MB_OK | MB_ICONWARNING);
-      return done();
-    }
-  }
-  // Global default group (used when the anime has none, and for "skip selection")
-  std::vector<std::wstring> default_groups = !preferred_groups.empty() ? preferred_groups : GetSubtitleGroups(0);
-
-  // The picker needs one show; with several folders just use the default
-  bool one_folder = true;
-  for (const auto& video : videos)
-    if (fs::path(video).parent_path() != fs::path(videos.front()).parent_path()) one_folder = false;
-  if (!one_folder)
-    return StartRun(run, videos, default_groups, owner, title, done);
-
+// The videos of one show folder: look up the jimaku.cc groups, pick the source and fetch.
+void FetchFolder(std::shared_ptr<HatoRun> run, std::vector<std::wstring> videos, std::vector<std::wstring> default_groups,
+                 HWND owner, const wchar_t* title, std::function<void()> done) {
   Progress(L"Hato: looking up the subtitle groups on jimaku.cc...");
   std::thread([run, videos, default_groups, owner, title, done]() {
     auto info = std::make_shared<JimakuInfo>(ListJimakuGroups(*run, videos.front()));
@@ -703,8 +652,8 @@ void FetchJapaneseSubtitles(const std::vector<std::wstring>& videos, std::functi
       ::AppendMenu(menu, MF_STRING, kExcluded, L"Excluded groups...");
       POINT cursor;
       ::GetCursorPos(&cursor);
-      ::SetForegroundWindow(owner);
-      UINT choice = ::TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, cursor.x, cursor.y, 0, owner, nullptr);
+      if (!g_unattended) ::SetForegroundWindow(owner);
+      UINT choice = g_unattended ? kSkip : ::TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, cursor.x, cursor.y, 0, owner, nullptr);
       ::DestroyMenu(menu);
 
       auto chosen = default_groups;
@@ -762,6 +711,99 @@ void FetchJapaneseSubtitles(const std::vector<std::wstring>& videos, std::functi
       StartRun(run, videos, chosen, owner, title, done);
     });
   }).detach();
+}
+
+void FetchJapaneseSubtitles(const std::vector<std::wstring>& videos, std::function<void()> on_finished,
+                            const std::vector<std::wstring>& preferred_groups, bool unattended) {
+  const HWND owner = DlgMain.GetWindowHandle();
+  const wchar_t* title = L"Japanese subtitles";
+  if (busy.exchange(true)) {
+    if (!unattended) ::MessageBox(owner, L"Hato is already running.", title, MB_OK | MB_ICONINFORMATION);
+    return;
+  }
+  g_unattended = unattended;
+  const auto done = [on_finished]() {
+    busy = false;
+    g_unattended = false;
+    if (on_finished) on_finished();
+  };
+
+  auto run = std::make_shared<HatoRun>();
+  run->exe = ExeDirectory() / L"hato" / L"hato-cli.exe";
+  run->root = fs::path(taiga::GetPath(taiga::Path::Data)) / L"hato";
+  run->on_finished = on_finished;
+  run->videos = videos;
+
+  std::error_code ec;
+  if (!fs::exists(run->exe, ec)) {
+    Tell(owner, L"The Hato helper was not found:\n" + run->exe.wstring(), title, MB_ICONWARNING);
+    return done();
+  }
+  if (videos.empty()) {
+    Tell(owner, L"There is nothing to fetch.", title);
+    return done();
+  }
+
+  // Hato's key, settings and history live in anontokyo's own data\hato
+  run->work = run->root;
+  fs::create_directories(run->root, ec);
+  const bool shared = true;  // the per-run config below is built from our config.toml
+  const bool has_key = [&]() {
+    if (::GetEnvironmentVariableW(L"HATO_JIMAKU_KEY", nullptr, 0) > 0) return true;
+    std::error_code e2;
+    return fs::exists(run->root / L"key.txt", e2) && fs::file_size(run->root / L"key.txt", e2) > 0;
+  }();
+  if (!has_key && unattended) return done();  // never ask a question nobody is there to answer
+  if (!has_key) {
+    // Ask for the key right here and keep it in data\hato\key.txt
+    InputDialog dlg;
+    dlg.title = L"jimaku.cc API key";
+    dlg.info = L"Enter your jimaku.cc API key (from your jimaku.cc account page):";
+    dlg.SetPassword(true);
+    dlg.Show(owner);
+    auto key = dlg.text;
+    Trim(key);
+    if (dlg.result != IDOK || key.empty())
+      return done();
+    if (!SaveToFile(WstrToStr(key), (run->root / L"key.txt").wstring())) {
+      ::MessageBox(owner, L"Could not save the key.", title, MB_OK | MB_ICONWARNING);
+      return done();
+    }
+  }
+  // Global default group (used when the anime has none, and for "skip selection")
+  std::vector<std::wstring> default_groups = !preferred_groups.empty() ? preferred_groups : GetSubtitleGroups(0);
+
+  // The picker needs one show; with several folders just use the default
+  bool one_folder = true;
+  for (const auto& video : videos)
+    if (fs::path(video).parent_path() != fs::path(videos.front()).parent_path()) one_folder = false;
+  if (!one_folder && unattended) {
+    // One show folder after another, each with its own source lookup
+    auto queue = std::make_shared<std::vector<std::vector<std::wstring>>>();
+    for (const auto& video : videos) {
+      const auto folder = fs::path(video).parent_path();
+      if (queue->empty() || fs::path(queue->back().front()).parent_path() != folder) {
+        bool found = false;
+        for (auto& group : *queue)
+          if (fs::path(group.front()).parent_path() == folder) { group.push_back(video); found = true; break; }
+        if (found) continue;
+        queue->push_back({});
+      }
+      queue->back().push_back(video);
+    }
+    auto step = std::make_shared<std::function<void(size_t)>>();
+    *step = [=](size_t index) {
+      if (index >= queue->size()) return done();
+      auto next_run = std::make_shared<HatoRun>(*run);
+      next_run->videos = (*queue)[index];
+      FetchFolder(next_run, (*queue)[index], default_groups, owner, title, [step, index]() { (*step)(index + 1); });
+    };
+    return (*step)(0);
+  }
+  if (!one_folder)
+    return StartRun(run, videos, default_groups, owner, title, done);
+
+  return FetchFolder(run, videos, default_groups, owner, title, done);
 }
 
 }  // namespace ui

@@ -18,6 +18,8 @@
 
 #include <windowsx.h>
 
+#include "ui/dark_mode.h"
+#include "base/gfx.h"
 #include "base/string.h"
 #include "media/library/queue.h"
 #include "sync/sync.h"
@@ -25,6 +27,8 @@
 #include "taiga/resource.h"
 #include "ui/dlg/dlg_anime_list.h"
 #include "ui/dlg/dlg_main.h"
+#include "ui/dlg/dlg_library.h"
+#include "taiga/settings.h"
 #include "ui/dlg/dlg_season.h"
 #include "ui/command.h"
 #include "ui/dialog.h"
@@ -65,6 +69,7 @@ bool MainDialog::MainTree::IsSeparator(int page) {
   switch (page) {
     case kSidebarItemSeparator1:
     case kSidebarItemSeparator2:
+    case kSidebarItemSeparator3:
       return true;
     default:
       return false;
@@ -89,23 +94,92 @@ LRESULT MainDialog::OnTreeNotify(LPARAM lParam) {
       switch (pCD->nmcd.dwDrawStage) {
         case CDDS_PREPAINT:
           return CDRF_NOTIFYITEMDRAW;
-        case CDDS_ITEMPREPAINT:
-          return CDRF_NOTIFYPOSTPAINT;
-        case CDDS_ITEMPOSTPAINT: {
-          // Draw separator
-          if (treeview.IsSeparator(pCD->nmcd.lItemlParam)) {
-            win::Rect rcItem = pCD->nmcd.rc;
-            win::Dc hdc = pCD->nmcd.hdc;
-            hdc.FillRect(rcItem, ::GetSysColor(COLOR_3DFACE));
-            rcItem.top += (rcItem.bottom - rcItem.top) / 2;
-            //GradientRect(hdc.Get(), &rcItem, ::GetSysColor(COLOR_3DLIGHT), ::GetSysColor(COLOR_3DFACE), true);
-            rcItem.bottom = rcItem.top + 2;
-            hdc.FillRect(rcItem, ::GetSysColor(COLOR_3DHIGHLIGHT));
-            rcItem.bottom -= 1;
-            hdc.FillRect(rcItem, ::GetSysColor(COLOR_3DLIGHT));
-            hdc.DetachDc();
+        case CDDS_ITEMPREPAINT: {
+          // The sidebar rows are drawn here: roomy rows, a solid accent highlight, group labels
+          const bool dark = ui::dark::Enabled();
+          const bool collapsed = sidebar_collapsed_;
+          const HDC hdc = pCD->nmcd.hdc;
+          RECT client;
+          ::GetClientRect(treeview.GetWindowHandle(), &client);
+          RECT row = pCD->nmcd.rc;
+          row.left = client.left;
+          row.right = client.right;
+          const HBRUSH back = ::CreateSolidBrush(ui::dark::SysColor(COLOR_3DFACE));
+          ::FillRect(hdc, &row, back);
+          ::DeleteObject(back);
+
+          static HFONT label_font = nullptr;
+          if (!label_font) {
+            LOGFONTW lf{};
+            ::GetObjectW(reinterpret_cast<HFONT>(::SendMessageW(treeview.GetWindowHandle(), WM_GETFONT, 0, 0)), sizeof(lf), &lf);
+            lf.lfWeight = FW_SEMIBOLD;
+            lf.lfHeight = lf.lfHeight * 85 / 100;
+            label_font = ::CreateFontIndirectW(&lf);
           }
-          return CDRF_DODEFAULT;
+
+          const int page = static_cast<int>(pCD->nmcd.lItemlParam);
+          if (treeview.IsSeparator(page)) {
+            const wchar_t* label = page == kSidebarItemSeparator1 ? L"LIBRARY" : page == kSidebarItemSeparator2 ? L"DISCOVER" : L"";
+            if (collapsed || !*label) {
+              RECT line = row;
+              line.left += ScaleX(14);
+              line.right -= ScaleX(14);
+              line.top = (row.top + row.bottom) / 2;
+              line.bottom = line.top + 1;
+              const HBRUSH b = ::CreateSolidBrush(dark ? RGB(64, 64, 64) : RGB(210, 210, 210));
+              ::FillRect(hdc, &line, b);
+              ::DeleteObject(b);
+            } else {
+              RECT t = row;
+              t.left += ScaleX(16);
+              t.top += ScaleY(6);
+              ::SetBkMode(hdc, TRANSPARENT);
+              ::SetTextColor(hdc, ui::dark::SysColor(COLOR_GRAYTEXT));
+              ::SelectObject(hdc, label_font);
+              ::DrawTextW(hdc, label, -1, &t, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            }
+            return CDRF_SKIPDEFAULT;
+          }
+
+          const UINT state = pCD->nmcd.uItemState;
+          const bool selected = (state & CDIS_SELECTED) != 0;
+          const bool hot = (state & CDIS_HOT) != 0;
+          if (selected || hot) {
+            RECT pill = row;
+            ::InflateRect(&pill, -ScaleX(6), -ScaleY(1));
+            const COLORREF fill = selected ? ui::dark::Accent() : (dark ? RGB(50, 50, 52) : RGB(228, 228, 230));
+            const HBRUSH brush = ::CreateSolidBrush(fill);
+            const HGDIOBJ old_brush = ::SelectObject(hdc, brush);
+            const HGDIOBJ old_pen = ::SelectObject(hdc, ::GetStockObject(NULL_PEN));
+            ::RoundRect(hdc, pill.left, pill.top, pill.right + 1, pill.bottom + 1, ScaleX(10), ScaleY(10));
+            ::SelectObject(hdc, old_pen);
+            ::SelectObject(hdc, old_brush);
+            ::DeleteObject(brush);
+          }
+
+          wchar_t text[128] = L"";
+          TVITEMW item{};
+          item.mask = TVIF_TEXT | TVIF_IMAGE | TVIF_HANDLE;
+          item.hItem = reinterpret_cast<HTREEITEM>(pCD->nmcd.dwItemSpec);
+          item.pszText = text;
+          item.cchTextMax = 128;
+          TreeView_GetItem(treeview.GetWindowHandle(), &item);
+
+          const int icon = ScaleX(16);
+          const int indent = pCD->iLevel > 0 && !collapsed ? ScaleX(14) : 0;
+          const int x = collapsed ? row.left + (row.right - row.left - icon) / 2 : row.left + ScaleX(16) + indent;
+          if (item.iImage >= 0)
+            ui::Theme.GetImageList16().Draw(item.iImage, hdc, x, row.top + (row.bottom - row.top - icon) / 2);
+          if (!collapsed) {
+            RECT label = row;
+            label.left = x + icon + ScaleX(10);
+            label.right -= ScaleX(8);
+            ::SetBkMode(hdc, TRANSPARENT);
+            ::SetTextColor(hdc, selected ? RGB(255, 255, 255) : ui::dark::SysColor(COLOR_WINDOWTEXT));
+            ::SelectObject(hdc, reinterpret_cast<HFONT>(::SendMessageW(treeview.GetWindowHandle(), WM_GETFONT, 0, 0)));
+            ::DrawTextW(hdc, text, -1, &label, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+          }
+          return CDRF_SKIPDEFAULT;
         }
       }
       break;
@@ -127,6 +201,22 @@ LRESULT MainDialog::OnTreeNotify(LPARAM lParam) {
             HTREEITEM hti = treeview.GetNextItem(pnmtv->itemNew.hItem, flag);
             if (hti)
               new_page = treeview.GetItemData(hti);
+          }
+          if (new_page >= kLibraryFolderRow) {  // a library folder below "Library"
+            DlgLibrary.SetRoot(new_page - kLibraryFolderRow);
+            navigation.SetCurrentPage(kSidebarItemLibrary);
+            navigation.Record();  // another folder while already on Library is a step too
+            return TRUE;
+          }
+          if (new_page == kSidebarItemLibrary) {  // the overview, or the only folder
+            DlgLibrary.SetRoot(taiga::settings.GetLibraryFolders().size() == 1 ? 0 : -1);
+            navigation.SetCurrentPage(kSidebarItemLibrary);
+            navigation.Record();
+            return TRUE;
+          }
+          if (new_page >= kSidebarActionSync) {  // a button row: do it, keep the current page selected
+            RunSidebarAction(new_page);
+            return TRUE;
           }
           if (!treeview.IsSeparator(new_page))
             navigation.SetCurrentPage(new_page);
@@ -161,7 +251,7 @@ LRESULT MainDialog::CancelButton::OnCustomDraw(LPARAM lParam) {
   switch (pCD->dwDrawStage) {
     case CDDS_PREPAINT: {
       win::Dc dc = pCD->hdc;
-      dc.FillRect(pCD->rc, ::GetSysColor(COLOR_WINDOW));
+      dc.FillRect(pCD->rc, ui::dark::SysColor(COLOR_WINDOW));
       ui::Theme.GetImageList16().Draw(ui::kIcon16_Cross, dc.Get(), 0, 0);
       dc.DetachDc();
       return CDRF_SKIPDEFAULT;
