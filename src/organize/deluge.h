@@ -29,10 +29,18 @@
 namespace organize {
 
 struct DelugeConfig {
-  std::string url;       // e.g. "http://192.168.1.138:8112"; empty turns the check off
+  std::string url;       // e.g. "http://192.168.1.10:8112"; empty turns the check off
   std::string password;  // the WebUI password
   bool hold_seeding = false;  // also leave the files of finished (seeding) torrents alone
+  bool allow_untrusted_cert = false;  // HTTPS: accept a self-signed, expired or misnamed certificate
 };
+
+// The WebUI password at rest, protected with Windows DPAPI (current user): "dpapi:" + base64.
+// ProtectSecret("") is ""; it returns the input unchanged if Windows cannot protect it.
+// UnprotectSecret returns unprefixed input unchanged (older plain-text settings) and "" when a
+// protected value cannot be decrypted (another user or PC).
+std::string ProtectSecret(const std::string& plain);
+std::string UnprotectSecret(const std::string& stored);
 
 struct DelugeStatus {
   bool ok = false;
@@ -54,7 +62,7 @@ bool IsInUnfinishedTorrent(const std::filesystem::path& file);
 std::wstring DelugeLastError();
 
 // Sending torrents to Deluge instead of a watch folder. `path` is the first library folder as the
-// Deluge machine sees it (for example "/mnt/pool/smoge/anime"); empty turns sending off.
+// Deluge machine sees it (for example "/mnt/pool/tank/anime"); empty turns sending off.
 void SetDelugeLibraryPath(const std::string& path);
 bool DelugeSendEnabled();  // connection set and library path known
 // library path + "/" + relative (forward slashes, UTF-8)
@@ -73,7 +81,7 @@ DelugeAddResult DelugeAddTorrent(const std::string& torrent_bytes, const std::st
 int DelugeRemoveFinishedFor(const std::vector<std::filesystem::path>& original_paths, std::wstring* error = nullptr);
 
 // Finds the Deluge-side path of the library folder by looking for a torrent of Deluge's whose name
-// exists directly inside `local_root` (for example saved to Z:\anime = /mnt/pool/smoge/anime); "" if none.
+// exists directly inside `local_root` (for example saved to Z:\anime = /mnt/pool/tank/anime); "" if none.
 std::string DelugeSuggestLibraryPath(const std::filesystem::path& local_root, std::wstring* error = nullptr);
 // Deluge's own default download folder (a hint for the settings), "" when it cannot be read.
 std::string DelugeDefaultDownloadFolder(std::wstring* error = nullptr);

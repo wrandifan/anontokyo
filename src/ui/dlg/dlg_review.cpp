@@ -27,6 +27,7 @@
 #include <chrono>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <atomic>
 #include <map>
 #include <thread>
@@ -34,6 +35,7 @@
 #include "base/file.h"
 #include "base/gfx.h"
 #include "base/format.h"
+#include "base/guarded_thread.h"
 #include "base/json.h"
 #include "base/string.h"
 #include "organize/anilist_catalog.h"
@@ -232,8 +234,15 @@ ScanResult RunScan(const std::wstring& root, const std::wstring& relations_path,
     }
   };
   std::vector<std::thread> threads;
-  for (int t = 0; t < 4; ++t) threads.emplace_back(work);
+  std::mutex error_mutex;
+  std::string error;
+  for (int t = 0; t < 4; ++t)
+    threads.push_back(base::GuardedThread(work, [&](const std::string& what) {
+      std::lock_guard lock(error_mutex);
+      error = what;
+    }));
   for (auto& t : threads) t.join();
+  if (!error.empty()) throw std::runtime_error(error);  // handled by the scan thread
   size_t no_japanese = 0;
   for (auto& list : per_show)
     for (auto& f : list) {
@@ -557,20 +566,26 @@ void ReviewDialog::Decide() {
   SetDlgItemText(IDC_STATIC_REVIEW_STATUS, L"Saving your decision...");
   const auto cache_path = DataFile(L"anilist_cache.json");
   const auto key = KeyOf(finding);
-  std::thread([this, title, id, unknown, cache_path, key]() {
-    organize::MatchCache cache;
-    cache.Load(cache_path);
+  base::GuardedThread([this, title, id, unknown, cache_path, key]() {
     organize::AniListCatalog catalog;
-    organize::Matcher matcher(catalog, cache);
+    std::optional<organize::Media> media;
     std::wstring error;
-    if (unknown) {
-      matcher.DecideUnknown(title);
-    } else if (const auto media = catalog.ById(id)) {
-      matcher.DecideMatch(title, *media);
-    } else {
-      error = L"Could not look up AniList id {}."_format(id);
+    if (!unknown) {
+      media = catalog.ById(id);  // the slow part, before the cache is opened
+      if (!media) error = L"Could not look up AniList id {}."_format(id);
     }
-    if (error.empty()) cache.Save(cache_path);
+    if (error.empty()) {
+      static std::mutex cache_mutex;  // two decisions in a row must not overwrite each other
+      std::lock_guard lock(cache_mutex);
+      organize::MatchCache cache;
+      cache.Load(cache_path);
+      organize::Matcher matcher(catalog, cache);
+      if (unknown)
+        matcher.DecideUnknown(title);
+      else
+        matcher.DecideMatch(title, *media);
+      cache.Save(cache_path);
+    }
     ui::PostToUi([this, error, key, unknown, title]() {
       if (!error.empty()) {
         SetDlgItemText(IDC_STATIC_REVIEW_STATUS, error.c_str());
@@ -588,6 +603,12 @@ void ReviewDialog::Decide() {
           L" Run Organize to file it.";
       SetDlgItemText(IDC_STATIC_REVIEW_STATUS, message.c_str());
     });
+  }, [this](const std::string& what) {
+    ui::PostToUi([this, what]() {
+      const auto message = L"Could not save your decision: " + StrToWstr(what);
+      SetDlgItemText(IDC_STATIC_REVIEW_STATUS, message.c_str());
+      ui::ChangeStatusText(message);
+    });
   }).detach();
 }
 
@@ -599,21 +620,111 @@ void ReviewDialog::Decide() {
 // and a single undo log. Rows the rule does not decide are left in the list.
 static bool IsKeepable(const organize::Finding& f) { return f.kind == "duplicate-unresolved" || f.kind == "duplicate"; }
 
-void ReviewDialog::KeepMany(const std::vector<int>& indexes) {
+// One folder can have several duplicate rows, so kind and path alone do not name a row
+static bool SameFinding(const organize::Finding& a, const organize::Finding& b) {
+  return a.kind == b.kind && a.path == b.path && a.reason == b.reason && a.details == b.details;
+}
+
+// Worker thread: what is really there for each selected row (the share can be slow).
+static std::vector<ReviewDialog::CopySet> InspectCopies(const std::vector<organize::Finding>& findings) {
+  namespace fs = std::filesystem;
+  std::map<std::wstring, std::vector<std::wstring>> subtitles;  // folder -> subtitle file names
+  std::vector<ReviewDialog::CopySet> sets;
+  for (const auto& finding : findings) {
+    const fs::path folder = finding.path;
+    if (!subtitles.count(finding.path)) {
+      auto& names = subtitles[finding.path];
+      std::error_code ec;
+      for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+        const auto name = it->path().filename().wstring();
+        if (organize::IsSubtitleExt(organize::SplitExt(name).second)) names.push_back(name);
+      }
+    }
+    ReviewDialog::CopySet set;
+    set.finding = finding;
+    for (const auto& name : finding.details) {
+      std::error_code ec;
+      if (!fs::is_regular_file(folder / name, ec)) continue;
+      ReviewDialog::Copy copy;
+      copy.name = name;
+      const auto size = fs::file_size(folder / name, ec);
+      copy.size = ec ? 0 : size;
+      const auto stem = organize::SplitExt(name).first;
+      copy.related.push_back(name);
+      for (const auto& other : subtitles[finding.path])
+        if (organize::VideoStem(other) == stem) copy.related.push_back(other);
+      set.copies.push_back(std::move(copy));
+    }
+    sets.push_back(std::move(set));
+  }
+  return sets;
+}
+
+// Everything that goes aside: the other copies plus subtitles with their stem
+static std::vector<organize::Move> MovesAside(const ReviewDialog::CopySet& set, const std::wstring& keep) {
+  const std::filesystem::path folder = set.finding.path;
+  std::vector<organize::Move> moves;
+  for (const auto& copy : set.copies) {
+    if (copy.name == keep) continue;
+    for (const auto& file : copy.related)
+      moves.push_back({folder / file, folder / L"Duplicates" / file});
+  }
+  return moves;
+}
+
+void ReviewDialog::KeepOne() {
+  std::vector<organize::Finding> picked;
+  for (int row = list_.GetNextItem(-1, LVNI_SELECTED); row >= 0; row = list_.GetNextItem(row, LVNI_SELECTED))
+    if (row < static_cast<int>(shown_.size()) && IsKeepable(findings_[shown_[row]]))
+      picked.push_back(findings_[shown_[row]]);
+  const bool many = picked.size() > 1;
+  if (!many) {
+    const int index = SelectedFinding();
+    if (index < 0 || !IsKeepable(findings_[index])) {
+      SetDlgItemText(IDC_STATIC_REVIEW_STATUS, L"Select a duplicate row first.");
+      return;
+    }
+    picked = {findings_[index]};
+  }
+  if (working_) return;
+  working_ = true;
+  SetDlgItemText(IDC_STATIC_REVIEW_STATUS, L"Looking at the copies...");
+  base::GuardedThread([this, picked, many]() {
+    auto sets = InspectCopies(picked);
+    ui::PostToUi([this, many, sets = std::move(sets)]() {
+      working_ = false;
+      if (!::IsWindowVisible(GetWindowHandle())) return;  // the user left the page
+      SetDlgItemText(IDC_STATIC_REVIEW_STATUS, L"");
+      if (many)
+        ChooseMany(sets);
+      else
+        ChooseOne(sets.front());
+    });
+  }, [this](const std::string& what) {
+    ui::PostToUi([this, what]() {
+      working_ = false;
+      const auto message = L"Could not look at the copies: " + StrToWstr(what);
+      SetDlgItemText(IDC_STATIC_REVIEW_STATUS, message.c_str());
+      ui::ChangeStatusText(message);
+    });
+  }).detach();
+}
+
+void ReviewDialog::ChooseMany(const std::vector<CopySet>& sets) {
   namespace fs = std::filesystem;
   const auto lower = [](std::wstring s) { for (auto& ch : s) ch = static_cast<wchar_t>(::towlower(ch)); return s; };
   const auto group_of = [&](const std::wstring& name) { return lower(organize::ParseRaw(name).group); };
 
   std::map<std::wstring, std::wstring> groups;  // lowercase -> as written
-  for (const int i : indexes)
-    for (const auto& name : findings_[i].details) {
+  for (const auto& set : sets)
+    for (const auto& name : set.finding.details) {
       const auto g = group_of(name);
       if (!g.empty()) groups.emplace(g, organize::ParseRaw(name).group);
     }
 
   std::vector<std::wstring> group_keys;
   HMENU menu = ::CreatePopupMenu();
-  ::AppendMenu(menu, MF_STRING | MF_GRAYED, 0, (L"Keep, for the " + ToWstr(static_cast<int>(indexes.size())) + L" selected rows:").c_str());
+  ::AppendMenu(menu, MF_STRING | MF_GRAYED, 0, (L"Keep, for the " + ToWstr(static_cast<int>(sets.size())) + L" selected rows:").c_str());
   for (const auto& [key, shown] : groups) {
     group_keys.push_back(key);
     std::wstring label = L"The [" + shown + L"] copy";
@@ -630,84 +741,104 @@ void ReviewDialog::KeepMany(const std::vector<int>& indexes) {
   ::DestroyMenu(menu);
   if (choice < 1) return;
 
-  struct Decision { int index; std::wstring keep; std::vector<std::wstring> aside; };
   std::vector<Decision> decisions;
-  std::vector<organize::Move> moves;
+  size_t file_count = 0;
   int undecided = 0;
-  for (const int i : indexes) {
-    const fs::path folder = findings_[i].path;
-    std::vector<std::wstring> names;
-    for (const auto& name : findings_[i].details) {
-      std::error_code ec;
-      if (fs::is_regular_file(folder / name, ec)) names.push_back(name);
-    }
-    if (names.size() < 2) { ++undecided; continue; }
-    const auto size_of = [&](const std::wstring& n) { std::error_code ec; const auto sz = fs::file_size(folder / n, ec); return ec ? 0ull : static_cast<unsigned long long>(sz); };
+  for (const auto& set : sets) {
+    const fs::path folder = set.finding.path;
+    if (set.copies.size() < 2) { ++undecided; continue; }
     const auto has_ja = [&](const std::wstring& n) { const auto it = japanese_.find((folder / n).wstring()); return it != japanese_.end() && it->second; };
-    std::vector<const std::wstring*> candidates;
-    for (const auto& n : names) candidates.push_back(&n);
+    std::vector<const Copy*> candidates;
+    for (const auto& copy : set.copies) candidates.push_back(&copy);
     if (choice >= 10) {
       const auto& want = group_keys[choice - 10];
-      candidates.erase(std::remove_if(candidates.begin(), candidates.end(), [&](const std::wstring* n) { return group_of(*n) != want; }), candidates.end());
+      candidates.erase(std::remove_if(candidates.begin(), candidates.end(), [&](const Copy* n) { return group_of(n->name) != want; }), candidates.end());
     } else if (choice == 2) {
-      const bool any = std::any_of(candidates.begin(), candidates.end(), [&](const std::wstring* n) { return has_ja(*n); });
-      if (any) candidates.erase(std::remove_if(candidates.begin(), candidates.end(), [&](const std::wstring* n) { return !has_ja(*n); }), candidates.end());
+      const bool any = std::any_of(candidates.begin(), candidates.end(), [&](const Copy* n) { return has_ja(n->name); });
+      if (any) candidates.erase(std::remove_if(candidates.begin(), candidates.end(), [&](const Copy* n) { return !has_ja(n->name); }), candidates.end());
     }
     if (candidates.empty()) { ++undecided; continue; }
-    const auto best = *std::max_element(candidates.begin(), candidates.end(), [&](const std::wstring* a, const std::wstring* b) { return size_of(*a) < size_of(*b); });
-    Decision d{i, *best, {}};
-    for (const auto& name : names) {
-      if (name == *best) continue;
-      d.aside.push_back(name);
-      const auto stem = organize::SplitExt(name).first;
-      std::vector<std::wstring> related{name};
-      std::error_code ec;
-      for (const auto& entry : fs::directory_iterator(folder, ec)) {
-        const auto other = entry.path().filename().wstring();
-        if (organize::IsSubtitleExt(organize::SplitExt(other).second) && organize::VideoStem(other) == stem) related.push_back(other);
-      }
-      for (const auto& file : related) moves.push_back({folder / file, folder / L"Duplicates" / file});
-    }
-    decisions.push_back(std::move(d));
+    const auto best = *std::max_element(candidates.begin(), candidates.end(), [](const Copy* a, const Copy* b) { return a->size < b->size; });
+    decisions.push_back({set.finding, best->name, MovesAside(set, best->name)});
+    file_count += decisions.back().moves.size();
   }
   if (decisions.empty()) {
     SetDlgItemText(IDC_STATIC_REVIEW_STATUS, L"That rule does not decide any of the selected rows.");
     return;
   }
   std::wstring question = L"Apply this rule to " + ToWstr(static_cast<int>(decisions.size())) + L" episode(s)?\n" +
-                          ToWstr(static_cast<int>(moves.size())) + L" file(s) move to each show's Duplicates\\ folder (undo log written).";
+                          ToWstr(static_cast<int>(file_count)) + L" file(s) move to each show's Duplicates\\ folder (undo log written).";
   if (undecided) question += L"\n" + ToWstr(undecided) + L" row(s) stay in the list (rule does not apply).";
   question += L"\n\nFirst few:\n";
   for (size_t k = 0; k < decisions.size() && k < 6; ++k) question += L"keep  " + decisions[k].keep + L"\n";
   if (::MessageBox(GetWindowHandle(), question.c_str(), L"Keep one copy of each", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return;
 
-  const auto token = organize::OperationToken::TryAcquire(L"Review");
+  ApplyKeep(std::move(decisions));
+}
+
+// Moves the losing copies aside on a worker thread, logged in one undo file.
+void ReviewDialog::ApplyKeep(std::vector<Decision> decisions) {
+  namespace fs = std::filesystem;
+  if (working_) return;
+  auto token = organize::OperationToken::TryAcquire(L"Review");
   if (!token) {
     SetDlgItemText(IDC_STATIC_REVIEW_STATUS, (L"Another operation is running (" + organize::OperationToken::Holder() + L"). Try again when it is done.").c_str());
     return;
   }
+  working_ = true;
+  SetDlgItemText(IDC_STATIC_REVIEW_STATUS, L"Moving the other copies aside...");
   const auto stamp = std::chrono::system_clock::now().time_since_epoch().count();
   const fs::path undo_dir = fs::path(taiga::GetPath(taiga::Path::Data)) / L"undo";
-  std::error_code ec;
-  fs::create_directories(undo_dir, ec);
-  organize::UndoLog log(undo_dir / (L"review-" + std::to_wstring(stamp) + L".json"));
-  const auto result = organize::ApplyMoves(organize::PlanMoves(moves), log);
+  const fs::path log_file = undo_dir / (L"review-" + std::to_wstring(stamp) + L".json");
 
-  std::wstring status = L"Moved " + ToWstr(static_cast<int>(result.moved)) + L" file(s) to Duplicates for " +
-                        ToWstr(static_cast<int>(decisions.size())) + L" episode(s).";
-  if (result.failed || result.skipped)
-    status += L" " + ToWstr(static_cast<int>(result.failed + result.skipped)) + L" not moved (" +
-              (result.errors.empty() ? L"destination exists" : result.errors.front()) + L").";
-  status += L" Undo log: " + log.file().filename().wstring();
-  if (result.moved > 0) {
-    std::vector<int> gone;
-    for (const auto& d : decisions) gone.push_back(d.index);
-    std::sort(gone.rbegin(), gone.rend());
-    for (const int i : gone) findings_.erase(findings_.begin() + i);
-    SaveResults();
-    RefreshList();
-  }
-  SetDlgItemText(IDC_STATIC_REVIEW_STATUS, status.c_str());
+  base::GuardedThread([this, decisions = std::move(decisions), undo_dir, log_file, token = std::move(token)]() mutable {
+    std::error_code ec;
+    fs::create_directories(undo_dir, ec);
+    organize::UndoLog log(log_file);
+    organize::ApplyResult total;
+    std::vector<organize::Finding> done;
+    for (const auto& d : decisions) {
+      // never move the others aside when the copy to keep is gone
+      if (!fs::is_regular_file(fs::path(d.finding.path) / d.keep, ec)) {
+        total.skipped += d.moves.size();
+        total.errors.push_back(d.keep + L" is no longer there");
+        continue;
+      }
+      const auto result = organize::ApplyMoves(organize::PlanMoves(d.moves), log);
+      total.moved += result.moved;
+      total.skipped += result.skipped;
+      total.failed += result.failed;
+      total.errors.insert(total.errors.end(), result.errors.begin(), result.errors.end());
+      if (result.moved > 0) done.push_back(d.finding);
+    }
+    const std::wstring what = decisions.size() == 1 ? L"Kept " + decisions.front().keep + L"; moved " : L"Moved ";
+    std::wstring status = what + ToWstr(static_cast<int>(total.moved)) + L" file(s) to Duplicates";
+    if (decisions.size() > 1) status += L" for " + ToWstr(static_cast<int>(done.size())) + L" episode(s)";
+    status += L".";
+    if (total.failed || total.skipped)
+      status += L" " + ToWstr(static_cast<int>(total.failed + total.skipped)) + L" not moved (" +
+                (total.errors.empty() ? L"destination exists" : total.errors.front()) + L").";
+    status += L" Undo log: " + log_file.filename().wstring();
+    ui::PostToUi([this, status, done = std::move(done)]() {
+      working_ = false;
+      if (!done.empty()) {
+        findings_.erase(std::remove_if(findings_.begin(), findings_.end(), [&](const organize::Finding& f) {
+          return std::any_of(done.begin(), done.end(), [&](const organize::Finding& d) { return SameFinding(f, d); });
+        }), findings_.end());
+        SaveResults();
+        RefreshList();
+      }
+      SetDlgItemText(IDC_STATIC_REVIEW_STATUS, status.c_str());
+    });
+  }, [this, log_file](const std::string& what) {
+    ui::PostToUi([this, what, log_file]() {
+      working_ = false;
+      const auto message = L"Moving stopped: " + StrToWstr(what) + L". Any moves made are in the undo log " +
+                           log_file.filename().wstring();
+      SetDlgItemText(IDC_STATIC_REVIEW_STATUS, message.c_str());
+      ui::ChangeStatusText(message);
+    });
+  }).detach();
 }
 
 // Settings > Advanced > Cache > "Review results": forgets the current list and everything that was
@@ -730,48 +861,23 @@ void ReviewDialog::ClearAll() {
   UpdateCounter();
 }
 
-void ReviewDialog::KeepOne() {
-  namespace fs = std::filesystem;
-  {
-    std::vector<int> picked;
-    for (int row = list_.GetNextItem(-1, LVNI_SELECTED); row >= 0; row = list_.GetNextItem(row, LVNI_SELECTED))
-      if (row < static_cast<int>(shown_.size()) && IsKeepable(findings_[shown_[row]]))
-        picked.push_back(shown_[row]);
-    if (picked.size() > 1) {
-      KeepMany(picked);
-      return;
-    }
-  }
-  const int index = SelectedFinding();
-  if (index < 0 || !IsKeepable(findings_[index])) {
-    SetDlgItemText(IDC_STATIC_REVIEW_STATUS, L"Select a duplicate row first.");
-    return;
-  }
-  const auto& finding = findings_[index];
-  const fs::path folder = finding.path;
-
-  std::vector<std::wstring> names;
-  for (const auto& name : finding.details) {
-    std::error_code ec;
-    if (fs::is_regular_file(folder / name, ec))
-      names.push_back(name);
-  }
-  if (names.size() < 2) {
+void ReviewDialog::ChooseOne(const CopySet& set) {
+  if (set.copies.size() < 2) {
     SetDlgItemText(IDC_STATIC_REVIEW_STATUS, L"The copies are no longer there. Scan again.");
     return;
   }
+  const std::filesystem::path folder = set.finding.path;
 
   // Pick the file to keep
   HMENU menu = ::CreatePopupMenu();
   ::AppendMenu(menu, MF_STRING | MF_GRAYED, 0, L"Keep this one:");
-  for (size_t i = 0; i < names.size(); ++i) {
-    std::error_code ec;
-    const auto size = fs::file_size(folder / names[i], ec);
-    const auto it = japanese_.find((folder / names[i]).wstring());
-    std::wstring label = names[i];
+  for (size_t i = 0; i < set.copies.size(); ++i) {
+    const auto& copy = set.copies[i];
+    const auto it = japanese_.find((folder / copy.name).wstring());
+    std::wstring label = copy.name;
     for (size_t pos = 0; (pos = label.find(L'&', pos)) != std::wstring::npos; pos += 2)
       label.insert(pos, 1, L'&');
-    label += L"   (" + ToSizeString(ec ? 0 : size);
+    label += L"   (" + ToSizeString(copy.size);
     if (it != japanese_.end()) label += it->second ? L", JA subs" : L", no JA subs";
     label += L")";
     ::AppendMenu(menu, MF_STRING, 1 + i, label.c_str());
@@ -783,23 +889,8 @@ void ReviewDialog::KeepOne() {
   ::DestroyMenu(menu);
   if (choice < 1)
     return;
-  const auto& keep = names[choice - 1];
-
-  // Everything that goes aside: the other copies plus subtitles with their stem
-  std::vector<organize::Move> moves;
-  for (const auto& name : names) {
-    if (name == keep) continue;
-    const auto stem = organize::SplitExt(name).first;
-    std::vector<std::wstring> related{name};
-    std::error_code ec;
-    for (const auto& entry : fs::directory_iterator(folder, ec)) {
-      const auto other = entry.path().filename().wstring();
-      if (organize::IsSubtitleExt(organize::SplitExt(other).second) && organize::VideoStem(other) == stem)
-        related.push_back(other);
-    }
-    for (const auto& file : related)
-      moves.push_back({folder / file, folder / L"Duplicates" / file});
-  }
+  const auto keep = set.copies[choice - 1].name;
+  auto moves = MovesAside(set, keep);
 
   std::wstring question = L"Keep:\n" + keep + L"\n\nMove aside to Duplicates\\:\n";
   for (const auto& move : moves)
@@ -807,29 +898,7 @@ void ReviewDialog::KeepOne() {
   if (::MessageBox(GetWindowHandle(), question.c_str(), L"Keep one copy", MB_OKCANCEL | MB_ICONQUESTION) != IDOK)
     return;
 
-  const auto token = organize::OperationToken::TryAcquire(L"Review");
-  if (!token) {
-    SetDlgItemText(IDC_STATIC_REVIEW_STATUS, (L"Another operation is running (" + organize::OperationToken::Holder() + L"). Try again when it is done.").c_str());
-    return;
-  }
-  const auto stamp = std::chrono::system_clock::now().time_since_epoch().count();
-  const fs::path undo_dir = fs::path(taiga::GetPath(taiga::Path::Data)) / L"undo";
-  std::error_code ec;
-  fs::create_directories(undo_dir, ec);
-  organize::UndoLog log(undo_dir / (L"review-" + std::to_wstring(stamp) + L".json"));
-  const auto result = organize::ApplyMoves(organize::PlanMoves(moves), log);
-
-  std::wstring status = L"Kept " + keep + L"; moved " + ToWstr(static_cast<int>(result.moved)) + L" file(s) to Duplicates.";
-  if (result.failed || result.skipped)
-    status += L" " + ToWstr(static_cast<int>(result.failed + result.skipped)) + L" not moved (" +
-              (result.errors.empty() ? L"destination exists" : result.errors.front()) + L").";
-  status += L" Undo log: " + log.file().filename().wstring();
-  if (result.moved > 0) {
-    findings_.erase(findings_.begin() + index);
-    SaveResults();
-    RefreshList();
-  }
-  SetDlgItemText(IDC_STATIC_REVIEW_STATUS, status.c_str());
+  ApplyKeep({{set.finding, keep, std::move(moves)}});
 }
 
 // Fetches Japanese subtitles (Hato) for the selected "no Japanese subtitles" rows,
@@ -923,10 +992,21 @@ void ReviewDialog::StartScan() {
   SendDlgItemMessage(IDC_PROGRESS_REVIEW, PBM_SETMARQUEE, TRUE, 30);
   ::SetTimer(GetWindowHandle(), kScanTimer, 250, nullptr);
 
-  std::thread([hwnd, root, relations, cache, subtitle_cache, progress]() {
+  base::GuardedThread([hwnd, root, relations, cache, subtitle_cache, progress]() {
     auto* result = new ScanResult(RunScan(root, relations, cache, subtitle_cache, progress));
     if (!::PostMessage(hwnd, WM_TAIGA_REVIEWSCAN, 0, reinterpret_cast<LPARAM>(result)))
       delete result;
+  }, [this](const std::string& what) {
+    ui::PostToUi([this, what]() {
+      scanning_ = false;
+      ::KillTimer(GetWindowHandle(), kScanTimer);
+      ShowDlgItem(IDC_PROGRESS_REVIEW, SW_HIDE);
+      EnableDlgItem(IDC_BUTTON_REVIEW_SCAN, TRUE);
+      EndTask(L"review");
+      const auto message = L"Review scan stopped: " + StrToWstr(what);
+      SetDlgItemText(IDC_STATIC_REVIEW_STATUS, message.c_str());
+      ui::ChangeStatusText(message);
+    });
   }).detach();
 }
 

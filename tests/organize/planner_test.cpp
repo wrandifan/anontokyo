@@ -13,6 +13,7 @@
 #include <nlohmann/json.hpp>
 
 #include "organize/catalog.h"
+#include "organize/internal.h"
 #include "organize/matcher.h"
 #include "organize/planner.h"
 #include "organize/relations.h"
@@ -330,4 +331,102 @@ TEST_CASE("Fix: show folder is renamed to AniList's romaji title and files get t
   const auto undone = UndoMoves(tmp.path / "undo.json");
   CHECK(undone.restored >= 1);
   CHECK(fs::exists(root / L"2023" / L"Fall" / L"Frieren Beyond Journeys End" / L"[ASW] Sousou no Frieren - 01 [1080p].mkv"));
+}
+
+TEST_CASE("MoveSink: a log that cannot be written keeps the earlier records and stops the run") {
+  TempDir tmp;
+  Touch(tmp.path / "a.mkv");
+  Touch(tmp.path / "b.mkv");
+  Touch(tmp.path / "c.mkv");
+  UndoLog log(tmp.path / "undo.json");
+  Plan plan;
+  detail::MoveSink sink(plan, &log);
+  REQUIRE(sink.Move(tmp.path / "a.mkv", tmp.path / "out" / "a.mkv", "move") == detail::MoveSink::Result::Done);
+
+  fs::create_directories(tmp.path / "undo.json.tmp");  // the log can no longer be written
+  CHECK(sink.Move(tmp.path / "b.mkv", tmp.path / "out" / "b.mkv", "move") == detail::MoveSink::Result::Failed);
+  CHECK(plan.stopped);
+  CHECK(log.size() == 1);
+  std::vector<Move> entries;
+  std::wstring error;
+  REQUIRE(UndoLog::Load(tmp.path / "undo.json", &entries, &error));
+  CHECK(entries.size() == 1);
+
+  fs::remove(tmp.path / "undo.json.tmp");
+  CHECK(sink.Move(tmp.path / "c.mkv", tmp.path / "out" / "c.mkv", "move") == detail::MoveSink::Result::Failed);
+  CHECK(fs::exists(tmp.path / "b.mkv"));
+  CHECK(fs::exists(tmp.path / "c.mkv"));
+}
+
+TEST_CASE("FolderName: never empty, a device name or ending in a dot or space") {
+  CHECK(FolderName(L"") == L"Untitled");
+  CHECK(FolderName(L"???") == L"Untitled");
+  CHECK(FolderName(L"..") == L"Untitled");
+  CHECK(FolderName(L"CON") == L"CON_");
+  CHECK(FolderName(L"lpt1") == L"lpt1_");
+  CHECK(FolderName(L"Nul.") == L"Nul_");
+  CHECK(FolderName(L"Conan") == L"Conan");
+  CHECK(FolderName(L"Show. . ") == L"Show");
+}
+
+TEST_CASE("Matcher: a later season never takes a title without that season") {
+  FakeCatalog catalog;
+  catalog.Add(MakeMedia(1, L"Mahouka Koukou no Rettousei", 2014, L"SPRING"), {L"Mahouka Koukou no Rettousei Season 2"});
+  MatchCache cache;
+  Matcher matcher(catalog, cache);
+  CHECK(matcher.Match(L"Mahouka Koukou no Rettousei Season 2").kind == MatchOutcome::Kind::Review);
+
+  // Two shows that both start with a long guess: nothing to choose between them.
+  const std::wstring guess = L"Tensei shitara Slime Datta Ken Kono Subarashii Sekai ni";
+  catalog.Add(MakeMedia(2, (guess + L" Alpha").c_str(), 2020, L"WINTER"), {guess.c_str()});
+  catalog.Add(MakeMedia(3, (guess + L" Beta").c_str(), 2021, L"WINTER"), {guess.c_str()});
+  CHECK(matcher.Match(guess).kind == MatchOutcome::Kind::Review);
+}
+
+TEST_CASE("Organize: a subtitle stays when its video is not moved") {
+  TempDir tmp;
+  const auto root = tmp.path / L"anime";
+  Touch(root / L"[Grp] Show - 01.mkv");
+  Touch(root / L"[Grp] Show - 01.ja.srt");
+  Touch(root / L"2023" / L"Fall" / L"Show" / L"[Grp] Show - 01.mkv");  // the video's destination is taken
+  FakeCatalog catalog;
+  catalog.Add(MakeMedia(5, L"Show", 2023, L"FALL"), {L"Show"});
+  MatchCache cache;
+  Matcher matcher(catalog, cache);
+  CHECK(PlanOrganize(OptionsFor(root), matcher, Relations{}).items.empty());
+}
+
+TEST_CASE("Dedupe: equal numbers of different seasons or an OVA are not duplicates") {
+  TempDir tmp;
+  const auto root = tmp.path / L"anime";
+  const auto show = root / L"2023" / L"Fall" / L"Show";
+  Touch(show / L"[ASW] Show - 01 [1080p].mkv");
+  Touch(show / L"[SubsPlease] Show S2 - 01 [1080p].mkv");
+  Touch(show / L"[SubsPlease] Show OVA - 01 [1080p].mkv");
+  const auto plan = PlanDedupe(OptionsFor(root));
+  CHECK(plan.items.empty());
+  CHECK(plan.findings.empty());
+}
+
+TEST_CASE("MatchCache: saving keeps what another writer added and skips unchanged files") {
+  TempDir tmp;
+  const auto file = tmp.path / "cache.json";
+  MatchCache first, second;
+  first.SetRomaji(1, L"One");
+  second.SetRomaji(2, L"Two");
+  REQUIRE(first.Save(file));
+  REQUIRE(second.Save(file));
+  MatchCache read;
+  REQUIRE(read.Load(file));
+  CHECK(read.FindRomaji(1).has_value());
+  CHECK(read.FindRomaji(2).has_value());
+
+  const auto stamp = fs::file_time_type::clock::now() - std::chrono::hours(24);
+  fs::last_write_time(file, stamp);
+  REQUIRE(read.Save(file));
+  CHECK(fs::last_write_time(file) == stamp);
+
+  std::ofstream(file, std::ios::binary | std::ios::trunc) << "{\"id:x\": [], \"romaji:99999999999999\": \"a\"}";
+  MatchCache corrupt;
+  CHECK(corrupt.Load(file));
 }

@@ -20,6 +20,7 @@
 #include "organize/deluge.h"
 
 #include <windows.h>
+#include <wincrypt.h>
 #include <winhttp.h>
 
 #include <algorithm>
@@ -32,6 +33,8 @@
 #include <nlohmann/json.hpp>
 
 #include "organize/text.h"
+
+#pragma comment(lib, "crypt32.lib")
 
 namespace organize {
 
@@ -72,12 +75,25 @@ std::wstring BaseName(const std::wstring& normalized) {
   return slash == std::wstring::npos ? normalized : normalized.substr(slash + 1);
 }
 
+// Does `path` end with the whole path components `tail`? (both lowercase, backslashes)
+bool EndsWithPath(const std::wstring& path, const std::wstring& tail) {
+  if (path.size() < tail.size() || path.compare(path.size() - tail.size(), tail.size(), tail) != 0) return false;
+  return path.size() == tail.size() || path[path.size() - tail.size() - 1] == L'\\';
+}
+
 void SetFiles(const std::vector<std::string>& relative_paths) {
   g_by_name.clear();
   for (const auto& r : relative_paths) {
     const auto n = Normalize(r);
     if (!n.empty()) g_by_name[BaseName(n)].push_back(n);
   }
+}
+
+// A string member, or `fallback` when it is missing or of another type
+std::string StringOr(const json& object, const char* key, const char* fallback = "") {
+  if (!object.is_object()) return fallback;
+  const auto it = object.find(key);
+  return it != object.end() && it->is_string() ? it->get<std::string>() : std::string(fallback);
 }
 
 // One JSON-RPC conversation (the WebUI keeps its login in a cookie, which WinHTTP handles).
@@ -100,11 +116,7 @@ public:
                              WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session_) return;
     ::WinHttpSetTimeouts(session_, 4000, 4000, 10000, 15000);
-    if (secure_) {  // a home NAS usually has a self-signed certificate
-      DWORD flags = SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_CERT_CN_INVALID |
-                    SECURITY_FLAG_IGNORE_CERT_DATE_INVALID;
-      ::WinHttpSetOption(session_, WINHTTP_OPTION_SECURITY_FLAGS, &flags, sizeof(flags));
-    }
+    allow_untrusted_ = config.allow_untrusted_cert;
     connection_ = ::WinHttpConnect(session_, host, parts.nPort, 0);
   }
   ~Rpc() {
@@ -116,11 +128,12 @@ public:
   // Returns the "result" member, or nullopt (and sets the error).
   std::optional<json> Call(const char* method, const json& params) {
     if (!connection_) return std::nullopt;
-    const std::string body = json{{"method", method}, {"params", params}, {"id", ++id_}}.dump();
+    const std::string body = json{{"method", method}, {"params", params}, {"id", ++id_}}.dump(
+        -1, ' ', false, json::error_handler_t::replace);
     HINTERNET request = ::WinHttpOpenRequest(connection_, L"POST", path_.c_str(), nullptr, WINHTTP_NO_REFERER,
                                              WINHTTP_DEFAULT_ACCEPT_TYPES, secure_ ? WINHTTP_FLAG_SECURE : 0);
     if (!request) { *error_ = L"cannot create the request"; return std::nullopt; }
-    if (secure_) {
+    if (secure_ && allow_untrusted_) {  // only when the user asked: a home NAS may have a self-signed one
       DWORD flags = SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_CERT_CN_INVALID |
                     SECURITY_FLAG_IGNORE_CERT_DATE_INVALID;
       ::WinHttpSetOption(request, WINHTTP_OPTION_SECURITY_FLAGS, &flags, sizeof(flags));
@@ -147,11 +160,16 @@ public:
         const auto parsed = json::parse(response, nullptr, false);
         if (!parsed.is_object()) *error_ = L"unexpected answer (is this the Deluge WebUI address?)";
         else if (parsed.contains("error") && parsed["error"].is_object())
-          *error_ = Utf8ToW(parsed["error"].value("message", std::string("Deluge returned an error")));
+          *error_ = Utf8ToW(StringOr(parsed["error"], "message", "Deluge returned an error"));
         else result = parsed.value("result", json());
       }
     } else {
-      *error_ = L"cannot reach Deluge (network error " + std::to_wstring(::GetLastError()) + L")";
+      const DWORD code = ::GetLastError();
+      if (code == ERROR_WINHTTP_SECURE_FAILURE)
+        *error_ = L"the HTTPS certificate of the Deluge WebUI is not trusted (allow untrusted certificates "
+                  L"in the Deluge settings, or use http)";
+      else
+        *error_ = L"cannot reach Deluge (network error " + std::to_wstring(code) + L")";
     }
     ::WinHttpCloseHandle(request);
     return result;
@@ -162,6 +180,7 @@ private:
   HINTERNET session_ = nullptr, connection_ = nullptr;
   std::wstring path_;
   bool secure_ = false;
+  bool allow_untrusted_ = false;
   int id_ = 0;
 };
 
@@ -174,8 +193,10 @@ std::vector<std::string> UnfinishedIds(const json& statuses, bool all = false) {
     if (!t.is_object()) continue;
     if (all) { ids.push_back(it.key()); continue; }
     // progress is 0-100; a torrent that is still checking or moving counts as busy too
-    const double progress = t.value("progress", 100.0);
-    const auto state = t.value("state", std::string());
+    // a progress of an unexpected type counts as unfinished (the files are then left alone)
+    const auto p = t.find("progress");
+    const double progress = p == t.end() ? 100.0 : p->is_number() ? p->get<double>() : 0.0;
+    const auto state = StringOr(t, "state");
     if (progress < 99.999 || state == "Checking" || state == "Allocating" || state == "Moving")
       ids.push_back(it.key());
   }
@@ -256,6 +277,35 @@ DelugeStatus Fetch(const DelugeConfig& config, std::vector<std::string>* files) 
 
 }  // namespace
 
+std::string ProtectSecret(const std::string& plain) {
+  if (plain.empty()) return {};
+  DATA_BLOB in{static_cast<DWORD>(plain.size()), reinterpret_cast<BYTE*>(const_cast<char*>(plain.data()))};
+  DATA_BLOB out{};
+  if (!::CryptProtectData(&in, L"anontokyo", nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out))
+    return plain;
+  const std::string bytes(reinterpret_cast<const char*>(out.pbData), out.cbData);
+  ::LocalFree(out.pbData);
+  return "dpapi:" + Base64(bytes);
+}
+
+std::string UnprotectSecret(const std::string& stored) {
+  if (stored.rfind("dpapi:", 0) != 0) return stored;
+  const char* text = stored.c_str() + 6;
+  DWORD size = 0;
+  if (!::CryptStringToBinaryA(text, 0, CRYPT_STRING_BASE64, nullptr, &size, nullptr, nullptr) || !size) return {};
+  std::string bytes(size, '\0');
+  if (!::CryptStringToBinaryA(text, 0, CRYPT_STRING_BASE64, reinterpret_cast<BYTE*>(bytes.data()), &size, nullptr,
+                              nullptr))
+    return {};
+  DATA_BLOB in{size, reinterpret_cast<BYTE*>(bytes.data())};
+  DATA_BLOB out{};
+  if (!::CryptUnprotectData(&in, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out)) return {};
+  std::string plain(reinterpret_cast<const char*>(out.pbData), out.cbData);
+  ::SecureZeroMemory(out.pbData, out.cbData);
+  ::LocalFree(out.pbData);
+  return plain;
+}
+
 void SetDelugeLibraryPath(const std::string& path) {
   std::lock_guard<std::mutex> lock(g_mutex);
   g_library_path = path;
@@ -314,7 +364,8 @@ int DelugeRemoveFinishedFor(const std::vector<fs::path>& original_paths, std::ws
   for (auto it = all->begin(); it != all->end(); ++it)
     if (std::find(busy.begin(), busy.end(), it.key()) == busy.end()) finished.push_back(it.key());
   if (finished.empty()) return 0;
-  const auto details = rpc.Call("core.get_torrents_status", json::array({json{{"id", finished}}, json::array({"files"})}));
+  const auto details = rpc.Call("core.get_torrents_status",
+                                json::array({json{{"id", finished}}, json::array({"files", "save_path"})}));
   if (!details || !details->is_object()) return 0;
 
   std::vector<std::wstring> keys;
@@ -323,13 +374,20 @@ int DelugeRemoveFinishedFor(const std::vector<fs::path>& original_paths, std::ws
   for (auto it = details->begin(); it != details->end(); ++it) {
     const auto files = it.value().find("files");
     if (files == it.value().end() || !files->is_array()) continue;
+    // A file name alone can belong to an unrelated torrent, so the folder the torrent is saved in has
+    // to match as well. The two machines mount the library differently, so only that folder's own name
+    // is compared; a path with its own torrent folder ("Batch/ep 01.mkv") is distinctive by itself.
+    auto save = Normalize(StringOr(it.value(), "save_path"));
+    while (!save.empty() && save.back() == L'\\') save.pop_back();
+    const auto save_name = BaseName(save);
     bool match = false;
     for (const auto& f : *files) {
-      if (!f.is_object() || !f.contains("path") || !f["path"].is_string()) continue;
-      const auto rel = Normalize(f["path"].get<std::string>());
+      const auto rel = Normalize(StringOr(f, "path"));
+      if (rel.empty()) continue;
+      const bool own_folder = rel.find(L'\\') != std::wstring::npos;
       for (const auto& key : keys)
-        if (key.size() >= rel.size() && key.compare(key.size() - rel.size(), rel.size(), rel) == 0 &&
-            (key.size() == rel.size() || key[key.size() - rel.size() - 1] == L'\\')) { match = true; break; }
+        if ((!save_name.empty() && EndsWithPath(key, save_name + L"\\" + rel)) ||
+            (own_folder && EndsWithPath(key, rel))) { match = true; break; }
       if (match) break;
     }
     if (match) remove.push_back(it.key());
@@ -355,8 +413,8 @@ std::string DelugeSuggestLibraryPath(const fs::path& local_root, std::wstring* e
   if (!all || !all->is_object()) return {};
   // A torrent saved straight into the library root has its name right there in the local root folder
   for (const auto& entry : *all) {
-    const auto name = entry.value("name", std::string());
-    const auto save = entry.value("save_path", std::string());
+    const auto name = StringOr(entry, "name");
+    const auto save = StringOr(entry, "save_path");
     if (name.empty() || save.empty()) continue;
     std::error_code ec;
     if (fs::exists(local_root / Utf8ToW(name), ec)) {

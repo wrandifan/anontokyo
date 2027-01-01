@@ -28,6 +28,7 @@
 #include <windows/win/common_controls.h>
 #include <windows/win/dialog.h>
 
+#include "organize/mover.h"
 #include "organize/planner.h"
 
 namespace ui {
@@ -49,7 +50,23 @@ public:
   void ClearAll();  // empties the list and the dismissed items (Settings > Advanced > Cache)
   int GetOpenCount() const;
 
+  // A duplicate row as found on disk (by a worker), and what was decided for it
+  struct Copy {
+    std::wstring name;
+    unsigned long long size = 0;
+    std::vector<std::wstring> related;  // the video and its subtitle files
+  };
+  struct CopySet {
+    organize::Finding finding;
+    std::vector<Copy> copies;
+  };
+
 private:
+  struct Decision {
+    organize::Finding finding;
+    std::wstring keep;
+    std::vector<organize::Move> moves;
+  };
   void UpdateProgress();
   void FinishScan(void* result);
   void RefreshList(bool rebuild_filter = true);
@@ -61,7 +78,9 @@ private:
   static std::wstring KeyOf(const organize::Finding& finding);
   int SelectedFinding() const;  // index into findings_, or -1
   void KeepOne();
-  void KeepMany(const std::vector<int>& indexes);
+  void ChooseOne(const CopySet& set);
+  void ChooseMany(const std::vector<CopySet>& sets);
+  void ApplyKeep(std::vector<Decision> decisions);
   void SelectAllRows();
   void Decide();  // pick a candidate / put in Unknown for a file with no confident match
   void FetchSubtitles();
@@ -76,6 +95,7 @@ private:
   std::set<std::wstring> dismissed_;
   std::shared_ptr<struct ScanProgress> progress_;
   bool scanning_ = false;
+  bool working_ = false;  // a keep-one inspection or move is on a worker thread
   bool dismissed_loaded_ = false;
   std::wstring summary_;
 };

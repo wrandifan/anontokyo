@@ -19,8 +19,12 @@
 
 #include "organize/catalog.h"
 
+#include <atomic>
 #include <fstream>
+#include <mutex>
 #include <sstream>
+
+#include <windows.h>
 
 #include <nlohmann/json.hpp>
 
@@ -160,17 +164,28 @@ json EntryToJson(const MatchCache::Entry& e) {
                       e.id ? json(*e.id) : json(nullptr)});
 }
 
+// Every MatchCache in the process shares one file: reads and replacements take turns.
+std::mutex g_cache_file_mutex;
+
+std::optional<int> IdFromKey(const std::string& text) { return ParseNumber(FromUtf8(text)); }
+
 }  // namespace
 
 bool MatchCache::Load(const fs::path& file) {
+  std::lock_guard<std::mutex> lock(g_cache_file_mutex);
+  return Read(file);
+}
+
+bool MatchCache::Read(const fs::path& file) {
   const auto root = ReadJson(file);
   if (!root || !root->is_object()) return false;
   for (const auto& [key, value] : root->items()) {
     if (key == "__version__") continue;
     if (key.rfind("romaji:", 0) == 0) {
-      if (value.is_string()) romaji_[std::stoi(key.substr(7))] = FromUtf8(value.get<std::string>());
+      const auto id = IdFromKey(key.substr(7));
+      if (id && value.is_string()) romaji_[*id] = FromUtf8(value.get<std::string>());
     } else if (key.rfind("id:", 0) == 0) {
-      ids_[std::stoi(key.substr(3))] = EntryFromJson(value);
+      if (const auto id = IdFromKey(key.substr(3))) ids_[*id] = EntryFromJson(value);
     } else if (value.is_array()) {
       entries_[FromUtf8(key)] = EntryFromJson(value);
     }
@@ -179,38 +194,79 @@ bool MatchCache::Load(const fs::path& file) {
 }
 
 bool MatchCache::Save(const fs::path& file) const {
+  std::lock_guard<std::mutex> lock(g_cache_file_mutex);
+  std::error_code ec;
+  const bool changed = !changed_entries_.empty() || !changed_ids_.empty() || !changed_romaji_.empty();
+  if (!changed && fs::exists(file, ec)) return true;
+
+  // Start from what is on disk now (someone else may have saved since we loaded), then add our own
+  // decisions on top.
+  MatchCache merged;
+  merged.Read(file);
+  for (const auto& [k, e] : entries_)
+    if (changed_entries_.count(k)) merged.entries_[k] = e;
+    else merged.entries_.emplace(k, e);
+  for (const auto& [id, e] : ids_)
+    if (changed_ids_.count(id)) merged.ids_[id] = e;
+    else merged.ids_.emplace(id, e);
+  for (const auto& [id, t] : romaji_)
+    if (changed_romaji_.count(id)) merged.romaji_[id] = t;
+    else merged.romaji_.emplace(id, t);
+
   json root = json::object();
   root["__version__"] = 2;
-  for (const auto& [k, e] : entries_) root[ToUtf8(k)] = EntryToJson(e);
-  for (const auto& [id, e] : ids_) root["id:" + std::to_string(id)] = EntryToJson(e);
-  for (const auto& [id, t] : romaji_) root["romaji:" + std::to_string(id)] = ToUtf8(t);
+  for (const auto& [k, e] : merged.entries_) root[ToUtf8(k)] = EntryToJson(e);
+  for (const auto& [id, e] : merged.ids_) root["id:" + std::to_string(id)] = EntryToJson(e);
+  for (const auto& [id, t] : merged.romaji_) root["romaji:" + std::to_string(id)] = ToUtf8(t);
 
-  const auto temp = fs::path(file.wstring() + L".tmp");
+  static std::atomic<unsigned> counter{0};
+  const auto temp = fs::path(file.wstring() + L"." + std::to_wstring(::GetCurrentProcessId()) + L"." +
+                             std::to_wstring(++counter) + L".tmp");
+  bool written = false;
   {
     std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-    if (!out) return false;
-    out << root.dump(2, ' ', false);
+    if (out) {
+      out << root.dump(2, ' ', false);
+      out.close();
+      written = out.good();
+    }
   }
-  std::error_code ec;
-  fs::rename(temp, file, ec);
-  return !ec;
+  if (written) fs::rename(temp, file, ec);
+  if (!written || ec) {
+    std::error_code removed;
+    fs::remove(temp, removed);
+    return false;
+  }
+  changed_entries_.clear();
+  changed_ids_.clear();
+  changed_romaji_.clear();
+  return true;
 }
 
 const MatchCache::Entry* MatchCache::Find(const std::wstring& alias) const {
   const auto it = entries_.find(alias);
   return it == entries_.end() ? nullptr : &it->second;
 }
-void MatchCache::Set(const std::wstring& alias, const Entry& entry) { entries_[alias] = entry; }
+void MatchCache::Set(const std::wstring& alias, const Entry& entry) {
+  entries_[alias] = entry;
+  changed_entries_.insert(alias);
+}
 const MatchCache::Entry* MatchCache::FindId(int id) const {
   const auto it = ids_.find(id);
   return it == ids_.end() ? nullptr : &it->second;
 }
-void MatchCache::SetId(int id, const Entry& entry) { ids_[id] = entry; }
+void MatchCache::SetId(int id, const Entry& entry) {
+  ids_[id] = entry;
+  changed_ids_.insert(id);
+}
 std::optional<std::wstring> MatchCache::FindRomaji(int id) const {
   const auto it = romaji_.find(id);
   if (it == romaji_.end()) return std::nullopt;
   return it->second;
 }
-void MatchCache::SetRomaji(int id, const std::wstring& title) { romaji_[id] = title; }
+void MatchCache::SetRomaji(int id, const std::wstring& title) {
+  romaji_[id] = title;
+  changed_romaji_.insert(id);
+}
 
 }  // namespace organize

@@ -79,6 +79,7 @@ struct Plan {
   std::vector<std::wstring> log;      // plan lines, as the prototype printed them
   std::vector<std::wstring> console;  // everything the prototype printed
   std::map<std::string, int> counts;
+  bool stopped = false;  // the undo log could not be written: nothing further is moved
 };
 
 struct Report {

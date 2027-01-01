@@ -23,6 +23,7 @@
 // pinned by differential tests against that prototype; see
 // docs/LIBRARY-RULES.md for the rules they implement.
 
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -51,6 +52,13 @@ std::wstring SanitizeName(const std::wstring& name);
 // Sanitized and capped at kMaxNameLength at a word boundary. Trailing dots and
 // spaces are removed only for folders (strip_dot); file titles keep them.
 std::wstring FolderName(const std::wstring& title, bool strip_dot = true);
+
+// A plain non-negative number (up to nine digits), or nothing: never throws like std::stoi.
+std::optional<int> ParseNumber(const std::wstring& s);
+
+// The season a title names ("Season 2", "2nd Season", "Second Season", "S2", "II".."VI"), 0 if none.
+// `loose` also reads a bare trailing number ("Yuru Yuri 2"), which AniList titles use.
+int SeasonNumber(const std::wstring& title, bool loose = false);
 
 // "[a-z0-9]+" runs of the lower-cased text, joined by single spaces.
 std::wstring NormalizeForMatch(const std::wstring& s);

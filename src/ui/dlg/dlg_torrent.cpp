@@ -224,7 +224,10 @@ void TorrentDialog::OnContextMenu(HWND hwnd, POINT pt) {
     ShowDlgAnimeInfo(feed_item->episode_data.anime_id);
 
   } else if (answer == L"TorrentInfo") {
-    ExecuteLink(feed_item->info_link);
+    // The link comes from the feed: only open web pages, never a file or another protocol
+    const auto& link = feed_item->info_link;
+    if (::_wcsnicmp(link.c_str(), L"http://", 7) == 0 || ::_wcsnicmp(link.c_str(), L"https://", 8) == 0)
+      ExecuteLink(link);
 
   } else if (answer == L"DiscardTorrent") {
     feed_item->state = track::FeedItemState::DiscardedNormal;

@@ -105,6 +105,9 @@ struct UndoResult {
 // Reverses a log in reverse order. Never overwrites.
 UndoResult UndoMoves(const std::filesystem::path& log_file);
 
+// True when `to` is `from` with only the last name's letter case changed.
+bool IsCaseOnlyRename(const std::filesystem::path& from, const std::filesystem::path& to);
+
 // Moves one file without overwriting: rename, or copy + size check + remove
 // when the destination is on another volume. Creates the destination folder.
 bool MoveFileNoOverwrite(const std::filesystem::path& from,
@@ -115,10 +118,11 @@ bool MoveFileNoOverwrite(const std::filesystem::path& from,
 size_t PruneEmptyFolders(std::filesystem::path dir,
                          const std::filesystem::path& stop_at);
 
-// Every file moved since the last call remembers its source folder. PruneMovedSources removes those that
+// Every file moved since the last call remembers its source folder (on the thread that moved it). PruneMovedSources removes those that
 // are empty now (and their empty parents) inside `stop_at`, and forgets them. Only truly empty folders are
 // removed, never one that still holds any file. Turn it off with SetPruneEmptyFolders(false).
 void SetPruneEmptyFolders(bool enabled);
 size_t PruneMovedSources(const std::filesystem::path& stop_at);
+void ForgetMovedSources();  // drops what this thread remembered (a new run starts)
 
 }  // namespace organize

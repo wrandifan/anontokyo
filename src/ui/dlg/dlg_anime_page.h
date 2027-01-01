@@ -48,7 +48,7 @@ public:
 
 private:
   struct Hit {
-    enum Kind { Back, Play, Folder, Edit, Episode, Tab, Save, SetStatus, ProgressStep, ScoreStep, MarkEpisode } kind;
+    enum Kind { Back, Play, Folder, Edit, Episode, Tab, Save, SetStatus, AddStatus, ProgressStep, ScoreStep, MarkEpisode, AniList } kind;
     RECT rect;  // content coordinates
     int value = 0;
   };
@@ -57,6 +57,11 @@ private:
   void EnsureBackend();   // the (hidden) details dialog that owns the list-entry, local and songs pages
   void ApplyTab(int tab);
   void MovePages();
+  HWND ActivePage() const;          // the older page of the current tab, if it is hosted here
+  bool NeedsList() const;           // the current tab edits a list entry that does not exist yet
+  void AddToList(int status);
+  void ScrollTo(int position);
+  void UpdateCache(HDC hdc, int cover_w, int cover_h, COLORREF fallback);
   void NotifyListChanged(int anime_id);
   void Paint(HDC hdc, const RECT& client);
   void UpdateScrollbar(int client_height);
@@ -68,6 +73,12 @@ private:
   std::vector<Hit> hits_;
   RECT rect_{};
   bool missing_cover_ = false;
+  // Work that is too slow to repeat on every repaint: redone when the anime or its cover image changes
+  int cache_id_ = 0;
+  HBITMAP cache_source_ = nullptr, cache_cover_ = nullptr;
+  SIZE cache_size_{};
+  COLORREF tint_ = 0;
+  std::wstring synopsis_source_, synopsis_;
   HFONT font_ = nullptr, bold_ = nullptr, small_ = nullptr, heading_ = nullptr, title_ = nullptr, symbol_ = nullptr;
 };
 

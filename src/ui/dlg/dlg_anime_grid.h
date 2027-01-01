@@ -56,6 +56,9 @@ private:
   std::vector<int> ids_;
   std::vector<Hit> hits_;
   int scroll_ = 0, content_height_ = 0, selected_ = 0;
+  int press_id_ = 0;    // card the mouse went down on: a drag starts once it moves
+  POINT press_{};
+  bool dragging_ = false;
   bool missing_cover_ = false, grid_mode_ = true;
   HFONT font_ = nullptr, bold_ = nullptr, small_ = nullptr, symbol_ = nullptr;
 };

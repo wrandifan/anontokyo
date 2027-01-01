@@ -25,6 +25,15 @@
 
 namespace ui {
 
+// Runs a console helper without a window. `on_data` gets stdout and stderr as they arrive. The child
+// inherits only its own pipe. It is killed (with anything it started) after `idle_timeout_ms` without
+// output, or `total_timeout_ms` in all. Returns the exit code, or one of the two values below.
+constexpr int kRunNotStarted = -1000;
+constexpr int kRunTimedOut = -1001;
+int RunHidden(const std::wstring& command_line, const std::wstring& working_directory,
+              unsigned long idle_timeout_ms, unsigned long total_timeout_ms,
+              const std::function<void(const char*, size_t)>& on_data);
+
 // Fetches Japanese subtitles for the given video files with the bundled Hato
 // helper (hato\hato-cli.exe next to the program), which downloads them from
 // jimaku.cc and saves each beside its video as "<video name>.ja.<ext>".

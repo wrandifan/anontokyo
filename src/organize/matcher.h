@@ -40,6 +40,9 @@ inline constexpr double kAutoAcceptScore = 0.85;
 // (dewa -> de wa, niwa -> ni wa, towa -> to wa), then shorter prefixes.
 std::vector<std::wstring> SearchVariants(const std::wstring& title);
 
+// True when one of the titles or synonyms names this season.
+bool HasSeason(const Media& media, int season);
+
 struct MatchOutcome {
   enum class Kind {
     Matched,  // `entry` is the show

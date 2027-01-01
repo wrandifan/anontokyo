@@ -21,6 +21,7 @@
 #include "ui/dlg/dlg_schedule.h"
 
 #include <windows.h>
+#include <uxtheme.h>
 #include <windowsx.h>
 #include <urlmon.h>
 
@@ -30,6 +31,7 @@
 
 #include "base/file.h"
 #include "base/format.h"
+#include "base/guarded_thread.h"
 #include "base/gfx.h"
 #include "base/json.h"
 #include "base/string.h"
@@ -37,8 +39,12 @@
 #include "media/anime_item.h"
 #include "media/anime_util.h"
 #include "organize/text.h"
+#include "sync/sync.h"
 #include "taiga/path.h"
 #include "taiga/resource.h"
+#include "ui/command.h"
+#include "ui/menu.h"
+#include "ui/dlg/dlg_anime_list.h"
 #include "ui/dialog.h"
 #include "ui/dlg/dlg_main.h"
 #include "ui/dlg/dlg_anime_page.h"
@@ -59,6 +65,7 @@ namespace fs = std::filesystem;
 
 constexpr wchar_t kViewClass[] = L"AnontokyoScheduleView";
 constexpr UINT_PTR kClockTimer = 1;
+constexpr UINT_PTR kOpenTimer = 2;
 constexpr int kCacheMinutes = 180;
 
 std::wstring DataPath(const wchar_t* name) { return taiga::GetPath(taiga::Path::Data) + name; }
@@ -104,6 +111,19 @@ COLORREF StatusColor(anime::MyStatus status) {
 
 fs::path CoverDir() { return fs::path(DataPath(L"schedule")) / L"covers"; }
 
+// Covers come from the schedule data; fetch them only over HTTPS from AniList.
+bool IsAniListUrl(const std::string& url) {
+  const std::string scheme = "https://";
+  if (url.compare(0, scheme.size(), scheme) != 0) return false;
+  const auto end = url.find_first_of("/?#\\", scheme.size());
+  if (end == std::string::npos || url[end] != '/') return false;
+  const auto host = url.substr(scheme.size(), end - scheme.size());
+  if (host.find_first_of("@:%") != std::string::npos) return false;
+  const std::string domain = ".anilist.co";
+  return host == "anilist.co" ||
+         (host.size() > domain.size() && host.compare(host.size() - domain.size(), domain.size(), domain) == 0);
+}
+
 }  // namespace
 
 BOOL ScheduleDialog::OnInitDialog() {
@@ -120,10 +140,13 @@ BOOL ScheduleDialog::OnInitDialog() {
     ::RegisterClassW(&wc);
     registered = true;
   }
-  view_ = ::CreateWindowExW(0, kViewClass, L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_CLIPSIBLINGS, 0, 0, 10, 10,
+  view_ = ::CreateWindowExW(0, kViewClass, L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_HSCROLL | WS_CLIPSIBLINGS, 0, 0, 10, 10,
                             GetWindowHandle(), nullptr, ::GetModuleHandleW(nullptr), nullptr);
+  if (ui::dark::Enabled()) ::SetWindowTheme(view_, L"DarkMode_Explorer", nullptr);  // dark scrollbars
 
-  const int dpi = ::GetDeviceCaps(::GetDC(nullptr), LOGPIXELSY);
+  const HDC screen = ::GetDC(nullptr);
+  const int dpi = ::GetDeviceCaps(screen, LOGPIXELSY);
+  ::ReleaseDC(nullptr, screen);
   const auto make = [dpi](int pt, int weight, const wchar_t* face) {
     return ::CreateFontW(-MulDiv(pt, dpi, 72), 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                          CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, face);
@@ -140,6 +163,8 @@ BOOL ScheduleDialog::OnInitDialog() {
 }
 
 INT_PTR ScheduleDialog::DialogProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
+  if ((uMsg == WM_MOUSEWHEEL || uMsg == WM_MOUSEHWHEEL) && view_)
+    return ::SendMessageW(view_, uMsg, wParam, lParam);
   return DialogProcDefault(hwnd, uMsg, wParam, lParam);
 }
 
@@ -229,7 +254,6 @@ void ScheduleDialog::OnSize(UINT uMsg, UINT nType, SIZE size) {
   }
   const int top = row4 + ScaleY(20) + margin;
   ::SetWindowPos(view_, nullptr, 0, top, size.cx, std::max<int>(0, size.cy - top), SWP_NOZORDER);
-  Rebuild();
 }
 
 void ScheduleDialog::LoadFilters() {
@@ -336,7 +360,7 @@ void ScheduleDialog::LoadWeek(bool force) {
   const auto week = week_start_;
   SetDlgItemText(IDC_STATIC_SCHEDULE_STATUS, L"Loading the schedule from AniList...");
   SetTask(L"schedule", L"Schedule: loading from AniList...");
-  std::thread([this, token, from, to, week, cache_file]() {
+  base::GuardedThread([this, token, from, to, week, cache_file]() {
     std::wstring error;
     auto result = organize::FetchAiring(from, to, [token, this](int page) {
       PostToUi([page, token, this]() { if (token == load_token_) SetTask(L"schedule", L"Schedule: loading page {} from AniList"_format(page)); });
@@ -372,6 +396,16 @@ void ScheduleDialog::LoadWeek(bool force) {
       all_ = std::move(*result);
       SetDlgItemText(IDC_STATIC_SCHEDULE_STATUS, L"");
       Rebuild();
+    });
+  }, [this, token](const std::string& what) {
+    PostToUi([this, token, what]() {
+      if (token != load_token_) return;
+      loading_ = false;
+      EndTask(L"schedule");
+      const auto message = L"Could not load the schedule: " + StrToWstr(what);
+      SetDlgItemText(IDC_STATIC_SCHEDULE_STATUS, message.c_str());
+      ui::ChangeStatusText(message);
+      if (view_) ::InvalidateRect(view_, nullptr, FALSE);
     });
   }).detach();
 }
@@ -415,14 +449,10 @@ bool ScheduleDialog::Visible(const organize::Airing& airing) const {
   return true;
 }
 
-// Filters the week and places the cards in seven columns.
+// Filters the week. Only needed when the week or a toggle changes.
 void ScheduleDialog::Rebuild() {
   cards_.clear();
   if (!view_) return;
-  RECT client{};
-  ::GetClientRect(view_, &client);
-  const int margin = ScaleX(6), header = ScaleY(30), card_h = ScaleY(66), gap = ScaleY(6);
-  column_width_ = std::max<int>(ScaleX(120), (client.right - margin) / 7);
 
   std::vector<const organize::Airing*> shown;
   for (const auto& a : all_)
@@ -430,33 +460,50 @@ void ScheduleDialog::Rebuild() {
   std::sort(shown.begin(), shown.end(), [](const auto* a, const auto* b) {
     return a->airing_at != b->airing_at ? a->airing_at < b->airing_at : a->media_id < b->media_id;
   });
+  for (const auto* a : shown) cards_.push_back({a, RECT{}});
+
+  Layout();
+  DownloadCovers();
+}
+
+// Places the filtered cards in seven columns; run again when the view is resized.
+void ScheduleDialog::Layout() {
+  if (!view_) return;
+  RECT client{};
+  ::GetClientRect(view_, &client);
+  const int margin = ScaleX(6), header = ScaleY(30), card_h = ScaleY(66), gap = ScaleY(6);
+  column_width_ = std::max<int>(ScaleX(170), (client.right - margin) / 7);  // narrower cards overlap their labels
 
   int bottoms[7] = {header, header, header, header, header, header, header};
-  for (const auto* a : shown) {
+  for (auto& card : cards_) {
     std::tm tm{};
-    const std::time_t at = static_cast<std::time_t>(a->airing_at);
+    const std::time_t at = static_cast<std::time_t>(card.airing->airing_at);
     localtime_s(&tm, &at);
     const int day = (tm.tm_wday + 6) % 7;
-    RECT r{margin / 2 + day * column_width_, bottoms[day], margin / 2 + (day + 1) * column_width_ - margin, bottoms[day] + card_h};
-    cards_.push_back({a, r});
+    card.rect = RECT{margin / 2 + day * column_width_, bottoms[day], margin / 2 + (day + 1) * column_width_ - margin, bottoms[day] + card_h};
     bottoms[day] += card_h + gap;
   }
   content_height_ = *std::max_element(bottoms, bottoms + 7) + margin;
   UpdateScrollbar();
   ::InvalidateRect(view_, nullptr, TRUE);
-  DownloadCovers();
 }
 
+// Clamps both scroll positions; a bar shows only when the content does not fit.
 void ScheduleDialog::UpdateScrollbar() {
-  RECT client{};
-  ::GetClientRect(view_, &client);
-  SCROLLINFO si{sizeof(si), SIF_RANGE | SIF_PAGE | SIF_POS};
-  si.nMin = 0;
-  si.nMax = std::max<int>(0, content_height_ - 1);
-  si.nPage = client.bottom;
-  scroll_ = std::clamp<int>(scroll_, 0, std::max<int>(0, content_height_ - client.bottom));
-  si.nPos = scroll_;
-  ::SetScrollInfo(view_, SB_VERT, &si, TRUE);
+  const auto update = [this](int bar, int content, int& position) {
+    RECT client{};
+    ::GetClientRect(view_, &client);
+    const int page = bar == SB_VERT ? client.bottom : client.right;
+    position = std::clamp<int>(position, 0, std::max<int>(0, content - page));
+    SCROLLINFO si{sizeof(si), SIF_RANGE | SIF_PAGE | SIF_POS};
+    si.nMin = 0;
+    si.nMax = std::max<int>(0, content - 1);
+    si.nPage = page;
+    si.nPos = position;
+    ::SetScrollInfo(view_, bar, &si, TRUE);
+  };
+  update(SB_HORZ, 7 * column_width_, scroll_x_);
+  update(SB_VERT, content_height_, scroll_);
 }
 
 base::Image* ScheduleDialog::CoverFor(int media_id) {
@@ -464,48 +511,58 @@ base::Image* ScheduleDialog::CoverFor(int media_id) {
     if (const auto image = ui::image_db.GetImage(media_id)) return image;
   auto it = covers_.find(media_id);
   if (it == covers_.end()) {
+    if (!cover_have_.count(media_id)) return nullptr;  // not on disk (as far as the worker has seen)
     auto image = std::make_unique<base::Image>();
-    const auto file = CoverDir() / (std::to_wstring(media_id) + L".jpg");
-    std::error_code ec;
-    if (!fs::exists(file, ec) || !image->Load(file.wstring())) image.reset();
+    if (!image->Load((CoverDir() / (std::to_wstring(media_id) + L".jpg")).wstring())) image.reset();
     it = covers_.emplace(media_id, std::move(image)).first;
   }
   return it->second.get();
 }
 
-// Fetches the covers of shown cards that have none yet. Shows from the user's
-// list use Taiga's own poster when it was downloaded; everything else is saved
-// under data\schedule\covers.
+// Looks for the covers of shown cards on a worker and fetches the missing ones.
+// Shows from the user's list use Taiga's own poster when it was downloaded;
+// everything else is saved under data\schedule\covers.
 void ScheduleDialog::DownloadCovers() {
   if (covers_busy_) return;
-  std::vector<std::pair<int, std::string>> todo;
-  std::error_code ec;
+  struct Cover { int id; std::string url; std::wstring poster; };
+  std::vector<Cover> todo;
   for (const auto& card : cards_) {
     const auto& a = *card.airing;
-    if (a.cover_url.empty() || cover_failed_.count(a.media_id)) continue;
-    if (anime::db.Find(a.media_id) && fs::exists(anime::GetImagePath(a.media_id), ec)) continue;
-    if (fs::exists(CoverDir() / (std::to_wstring(a.media_id) + L".jpg"), ec)) continue;
-    if (std::any_of(todo.begin(), todo.end(), [&a](const auto& t) { return t.first == a.media_id; })) continue;
-    todo.emplace_back(a.media_id, a.cover_url);
+    if (a.cover_url.empty() || cover_checked_.count(a.media_id)) continue;
+    if (std::any_of(todo.begin(), todo.end(), [&a](const auto& t) { return t.id == a.media_id; })) continue;
+    todo.push_back({a.media_id, a.cover_url, anime::db.Find(a.media_id) ? anime::GetImagePath(a.media_id) : L""});
   }
   if (todo.empty()) return;
   covers_busy_ = true;
-  std::thread([this, todo]() {
+  base::GuardedThread([this, todo]() {
     std::error_code ec;
     fs::create_directories(CoverDir(), ec);
-    for (const auto& [id, url] : todo) {
-      const auto file = CoverDir() / (std::to_wstring(id) + L".jpg");
-      const bool ok = ::URLDownloadToFileW(nullptr, StrToWstr(url).c_str(), file.c_str(), 0, nullptr) == S_OK;
-      if (!ok) fs::remove(file, ec);
-      PostToUi([this, id, ok]() {
-        if (!ok) cover_failed_.insert(id);
-        covers_.erase(id);  // forget "no cover" so the file is read
+    for (const auto& cover : todo) {
+      bool have = false;
+      if (cover.poster.empty() || !fs::exists(cover.poster, ec)) {
+        const auto file = CoverDir() / (std::to_wstring(cover.id) + L".jpg");
+        have = fs::exists(file, ec);
+        if (!have && IsAniListUrl(cover.url)) {
+          have = ::URLDownloadToFileW(nullptr, StrToWstr(cover.url).c_str(), file.c_str(), 0, nullptr) == S_OK;
+          if (!have) fs::remove(file, ec);
+        }
+      }
+      PostToUi([this, id = cover.id, have]() {
+        cover_checked_.insert(id);  // not asked again this session
+        if (!have) return;
+        cover_have_.insert(id);
+        covers_.erase(id);
         ::InvalidateRect(view_, nullptr, FALSE);
       });
     }
     PostToUi([this]() {
       covers_busy_ = false;
       DownloadCovers();  // cards that appeared while this ran
+    });
+  }, [this](const std::string& what) {
+    PostToUi([this, what]() {
+      covers_busy_ = false;
+      ui::ChangeStatusText(L"Schedule covers: " + StrToWstr(what));
     });
   }).detach();
 }
@@ -532,7 +589,7 @@ void ScheduleDialog::Paint(HDC hdc, const RECT& client) {
     std::tm tm{};
     localtime_s(&tm, &t);
     const bool is_today = week_offset_ == 0 && tm.tm_yday == today.tm_yday && tm.tm_year == today.tm_year;
-    RECT r{margin / 2 + day * column_width_ + ScaleX(4), -scroll_ + ScaleY(4), margin / 2 + (day + 1) * column_width_ - margin, -scroll_ + ScaleY(26)};
+    RECT r{margin / 2 + day * column_width_ + ScaleX(4) - scroll_x_, -scroll_ + ScaleY(4), margin / 2 + (day + 1) * column_width_ - margin - scroll_x_, -scroll_ + ScaleY(26)};
     ::SetTextColor(hdc, is_today ? RGB(30, 110, 220) : ink);
     const auto text = FormatTime(t, L"%a %d %b");
     ::DrawTextW(hdc, text.c_str(), -1, &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
@@ -541,8 +598,8 @@ void ScheduleDialog::Paint(HDC hdc, const RECT& client) {
   const int pad = ScaleX(5);
   for (const auto& card : cards_) {
     RECT r = card.rect;
-    ::OffsetRect(&r, 0, -scroll_);
-    if (r.bottom < 0 || r.top > client.bottom) continue;
+    ::OffsetRect(&r, -scroll_x_, -scroll_);
+    if (r.bottom < 0 || r.top > client.bottom || r.right < 0 || r.left > client.right) continue;
     const auto& a = *card.airing;
     const auto item = anime::db.Find(a.media_id);
     const auto status = item ? item->GetMyStatus() : anime::MyStatus::NotInList;
@@ -625,6 +682,57 @@ void ScheduleDialog::Paint(HDC hdc, const RECT& client) {
   }
 }
 
+void ScheduleDialog::ScrollTo(int x, int y) {
+  scroll_x_ = x;
+  scroll_ = y;
+  UpdateScrollbar();  // clamps
+  ::InvalidateRect(view_, nullptr, FALSE);
+}
+
+void ScheduleDialog::OpenAnime(int media_id) {
+  if (anime::db.Find(media_id)) {
+    DlgAnimePage.Open(media_id);
+    return;
+  }
+  FetchThen(media_id, false);  // not known locally (not on the list)
+}
+
+void ScheduleDialog::FetchThen(int media_id, bool menu) {
+  pending_open_ = media_id;
+  pending_menu_ = menu;
+  pending_tries_ = 0;
+  ui::ChangeStatusText(L"Loading anime information...");
+  sync::GetMetadataById(media_id);
+  ::SetTimer(view_, kOpenTimer, 300, nullptr);
+}
+
+void ScheduleDialog::ShowMenu(int media_id, POINT screen) {
+  const auto item = anime::db.Find(media_id);
+  if (!item) {
+    pending_point_ = screen;
+    FetchThen(media_id, true);
+    return;
+  }
+  std::vector<int> ids{media_id};
+  if (item->IsInList()) {  // the same menu as the Anime List
+    DlgAnimeList.SelectAnimeId(media_id);
+    ui::Menus.UpdateAll(item);
+    const auto command = ui::Menus.Show(DlgMain.GetWindowHandle(), screen.x, screen.y, L"RightClick");
+    LPARAM parameter = media_id;
+    if (command == L"EditDelete()" || command.rfind(L"ToggleCustomList(", 0) == 0 || command == L"NewCustomList()")
+      parameter = reinterpret_cast<LPARAM>(&ids);
+    if (!command.empty()) ExecuteCommand(command, 0, parameter);
+  } else {  // the same menu as Seasons: add to list, web page, trailer
+    ui::Menus.UpdateSeasonList(false, !item->GetTrailerId().empty());
+    const auto command = ui::Menus.Show(DlgMain.GetWindowHandle(), screen.x, screen.y, L"SeasonList");
+    const bool multi = command.rfind(L"AddToList", 0) == 0 || command.rfind(L"Season_RefreshItemData", 0) == 0 ||
+                       command.rfind(L"ViewAnimePage", 0) == 0 || command.rfind(L"WatchTrailer", 0) == 0;
+    if (!command.empty()) ExecuteCommand(command, TRUE, multi ? reinterpret_cast<LPARAM>(&ids) : media_id);
+  }
+  Rebuild();  // the list status filters may now place this card differently
+  ::InvalidateRect(view_, nullptr, FALSE);
+}
+
 LRESULT ScheduleDialog::ViewProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
   switch (message) {
     case WM_ERASEBKGND:
@@ -646,10 +754,23 @@ LRESULT ScheduleDialog::ViewProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM 
       return 0;
     }
     case WM_SIZE:
-      Rebuild();
+      Layout();
       return 0;
     case WM_TIMER:
       if (wparam == kClockTimer) ::InvalidateRect(hwnd, nullptr, FALSE);
+      if (wparam == kOpenTimer) {  // waiting for the details of a show that is not on the list
+        if (anime::db.Find(pending_open_)) {
+          ::KillTimer(hwnd, kOpenTimer);
+          const int id = pending_open_;
+          pending_open_ = 0;
+          if (pending_menu_) ShowMenu(id, pending_point_);
+          else DlgAnimePage.Open(id);
+        } else if (++pending_tries_ > 50) {
+          ::KillTimer(hwnd, kOpenTimer);
+          pending_open_ = 0;
+          ui::ChangeStatusText(L"Could not load that anime from AniList.");
+        }
+      }
       return 0;
     case WM_VSCROLL: {
       SCROLLINFO si{sizeof(si), SIF_ALL};
@@ -664,28 +785,90 @@ LRESULT ScheduleDialog::ViewProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM 
         case SB_TOP: pos = 0; break;
         case SB_BOTTOM: pos = si.nMax; break;
       }
-      scroll_ = pos;
-      UpdateScrollbar();
-      ::InvalidateRect(hwnd, nullptr, FALSE);
+      ScrollTo(scroll_x_, pos);
       return 0;
     }
-    case WM_MOUSEWHEEL:
-      scroll_ -= GET_WHEEL_DELTA_WPARAM(wparam) * ScaleY(60) / WHEEL_DELTA;
-      UpdateScrollbar();
-      ::InvalidateRect(hwnd, nullptr, FALSE);
+    case WM_HSCROLL: {
+      SCROLLINFO si{sizeof(si), SIF_ALL};
+      ::GetScrollInfo(hwnd, SB_HORZ, &si);
+      int pos = si.nPos;
+      switch (LOWORD(wparam)) {
+        case SB_LINELEFT: pos -= ScaleX(30); break;
+        case SB_LINERIGHT: pos += ScaleX(30); break;
+        case SB_PAGELEFT: pos -= si.nPage; break;
+        case SB_PAGERIGHT: pos += si.nPage; break;
+        case SB_THUMBTRACK: pos = si.nTrackPos; break;
+        case SB_LEFT: pos = 0; break;
+        case SB_RIGHT: pos = si.nMax; break;
+      }
+      ScrollTo(pos, scroll_);
       return 0;
+    }
+    case WM_MOUSEWHEEL: {
+      const int delta = GET_WHEEL_DELTA_WPARAM(wparam) * ScaleY(60) / WHEEL_DELTA;
+      if (GET_KEYSTATE_WPARAM(wparam) & MK_SHIFT)
+        ScrollTo(scroll_x_ - delta, scroll_);
+      else
+        ScrollTo(scroll_x_, scroll_ - delta);
+      return 0;
+    }
+    case WM_MOUSEHWHEEL:
+      ScrollTo(scroll_x_ + GET_WHEEL_DELTA_WPARAM(wparam) * ScaleX(60) / WHEEL_DELTA, scroll_);
+      return 0;
+    case WM_GETDLGCODE:
+      return DLGC_WANTARROWS;
+    case WM_KEYDOWN: {
+      RECT client{};
+      ::GetClientRect(hwnd, &client);
+      switch (wparam) {
+        case VK_UP: ScrollTo(scroll_x_, scroll_ - ScaleY(30)); break;
+        case VK_DOWN: ScrollTo(scroll_x_, scroll_ + ScaleY(30)); break;
+        case VK_LEFT: ScrollTo(scroll_x_ - ScaleX(30), scroll_); break;
+        case VK_RIGHT: ScrollTo(scroll_x_ + ScaleX(30), scroll_); break;
+        case VK_PRIOR: ScrollTo(scroll_x_, scroll_ - client.bottom); break;
+        case VK_NEXT: ScrollTo(scroll_x_, scroll_ + client.bottom); break;
+        case VK_HOME: ScrollTo(scroll_x_, 0); break;
+        case VK_END: ScrollTo(scroll_x_, content_height_); break;
+      }
+      return 0;
+    }
     case WM_LBUTTONDBLCLK:
     case WM_LBUTTONDOWN:
       ::SetFocus(hwnd);
-      if (message == WM_LBUTTONDBLCLK) {
-        const POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam) + scroll_};
+      {
+        const POINT pt{GET_X_LPARAM(lparam) + scroll_x_, GET_Y_LPARAM(lparam) + scroll_};
         for (const auto& card : cards_)
           if (::PtInRect(&card.rect, pt)) {
-            if (anime::db.Find(card.airing->media_id)) DlgAnimePage.Open(card.airing->media_id);
+            OpenAnime(card.airing->media_id);
             break;
           }
       }
       return 0;
+    case WM_RBUTTONUP: {
+      const POINT pt{GET_X_LPARAM(lparam) + scroll_x_, GET_Y_LPARAM(lparam) + scroll_};
+      for (const auto& card : cards_)
+        if (::PtInRect(&card.rect, pt)) {
+          const int id = card.airing->media_id;  // the menu can rebuild the cards
+          POINT screen;
+          ::GetCursorPos(&screen);
+          ShowMenu(id, screen);
+          break;
+        }
+      return 0;
+    }
+    case WM_SETCURSOR: {
+      POINT pt;
+      ::GetCursorPos(&pt);
+      ::ScreenToClient(hwnd, &pt);
+      pt.x += scroll_x_;
+      pt.y += scroll_;
+      for (const auto& card : cards_)
+        if (::PtInRect(&card.rect, pt)) {
+          ::SetCursor(::LoadCursor(nullptr, IDC_HAND));
+          return TRUE;
+        }
+      break;
+    }
   }
   return ::DefWindowProcW(hwnd, message, wparam, lparam);
 }

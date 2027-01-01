@@ -33,24 +33,37 @@
 namespace ui {
 
 void ImageDatabase::Load(const int anime_id, const bool download) {
-  if (GetImage(anime_id))
+  if (GetImage(anime_id))  // reads the file the first time only; a finished download reloads it
     return;
 
-  LoadFile(anime_id);
+  if (!download)
+    return;
 
-  const auto is_old_image = [](const anime::Item& anime_item) {
-    return (anime_item.GetAiringStatus() != anime::SeriesStatus::FinishedAiring) &&
-           (GetFileAge(anime::GetImagePath(anime_item.GetId())) /
+  const auto anime_item = anime::db.Find(anime_id);
+  if (!anime_item)
+    return;
+
+  const auto url = anime_item->GetImageUrl();
+  if (url.empty())
+    return;
+
+  // Ask again only for another picture, or after a long while
+  constexpr unsigned long long kRetryAfter = 30 * 60 * 1000;
+  const auto now = ::GetTickCount64();
+  const auto it = requests_.find(anime_id);
+  if (it != requests_.end() && it->second.url == url && now - it->second.time < kRetryAfter)
+    return;
+
+  const auto is_old_image = [](const anime::Item& item) {
+    return (item.GetAiringStatus() != anime::SeriesStatus::FinishedAiring) &&
+           (GetFileAge(anime::GetImagePath(item.GetId())) /
                 (60 * 60 * 24) >= 7);  // >= 7 days
   };
 
-  if (download) {
-    if (const auto anime_item = anime::db.Find(anime_id)) {
-      if (!anime::IsValidId(static_cast<int>(items_[anime_id].data)) ||
-          is_old_image(*anime_item)) {
-        sync::DownloadImage(anime_id, anime_item->GetImageUrl());
-      }
-    }
+  // The file may have appeared since it was last looked for
+  if (!LoadFile(anime_id) || is_old_image(*anime_item)) {
+    requests_[anime_id] = {url, now};
+    sync::DownloadImage(anime_id, url);
   }
 }
 
@@ -94,6 +107,7 @@ void ImageDatabase::FreeMemory() {
 
 void ImageDatabase::Clear() {
   items_.clear();
+  requests_.clear();
   DeleteFolder(taiga::GetPath(taiga::Path::DatabaseImage));
 }
 

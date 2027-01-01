@@ -57,6 +57,7 @@ std::wstring YearText(const Media& m) { return m.season_year ? std::to_wstring(*
 Report RunMissing(const Options& options, ICatalog& catalog, const Relations& relations) {
   Report report;
   const auto& base = options.root;
+  ForgetListErrors();
   const auto shows = ListShows(base);
   std::map<std::wstring, std::vector<std::wstring>> results;
 
@@ -145,6 +146,7 @@ Report RunMissing(const Options& options, ICatalog& catalog, const Relations& re
     n.insert(0, n.size() < 4 ? 4 - n.size() : 0, L' ');
     report.console.push_back(L"  " + n + L"  " + cat);
   }
+  NoteListErrors(report.findings, report.console);
   return report;
 }
 
@@ -158,6 +160,7 @@ Report RunAudit(const Options& options, ICatalog& catalog, const Relations& rela
 
   std::map<std::wstring, std::vector<std::wstring>> findings;
   std::vector<std::pair<int, std::vector<std::wstring>>> by_id;  // insertion order
+  ForgetListErrors();
   const auto shows = ListShows(base);
 
   const auto capped = [](const std::vector<std::wstring>& items, size_t limit) {
@@ -279,6 +282,7 @@ Report RunAudit(const Options& options, ICatalog& catalog, const Relations& rela
     n.insert(0, n.size() < 4 ? 4 - n.size() : 0, L' ');
     report.console.push_back(L"  " + n + L"  " + cat);
   }
+  NoteListErrors(report.findings, report.console);
   return report;
 }
 

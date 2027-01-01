@@ -25,6 +25,7 @@
 #include <utility>
 
 #include "base/file.h"
+#include "base/guarded_thread.h"
 #include "base/log.h"
 #include "base/string.h"
 #include "media/anime_db.h"
@@ -36,6 +37,36 @@
 #include "ui/dlg/dlg_main.h"
 #include "ui/hato.h"
 #include "ui/ui.h"
+
+namespace {
+
+// Folders the organizer sets files aside in: no show is ever linked to one, or below one.
+bool IsSetAsideName(const std::wstring& name) {
+  return IsEqual(name, L"Unknown") || IsEqual(name, L"Duplicates") || IsEqual(name, L"Originals");
+}
+
+// Only the part below the library folder counts.
+bool IsSetAside(const std::wstring& root, const std::wstring& name) {
+  std::wstring path = AddTrailingSlash(root) + name;
+  for (const auto& library : taiga::settings.GetLibraryFolders()) {
+    const auto prefix = AddTrailingSlash(library);
+    if (path.size() > prefix.size() && IsEqual(path.substr(0, prefix.size()), prefix)) {
+      path.erase(0, prefix.size());
+      break;
+    }
+  }
+  size_t begin = 0;
+  while (begin < path.size()) {
+    size_t end = path.find_first_of(L"\\/", begin);
+    if (end == std::wstring::npos) end = path.size();
+    if (IsSetAsideName(path.substr(begin, end - begin)))
+      return true;
+    begin = end + 1;
+  }
+  return false;
+}
+
+}  // namespace
 
 namespace track {
 
@@ -63,7 +94,7 @@ int Scanner::LinkFolders(const std::vector<std::pair<std::wstring, std::wstring>
   int linked = 0;
   for (const auto& [root, name] : folders) {
     const auto it = folder_index_.find(ToLower_Copy(name));
-    if (it == folder_index_.end())
+    if (it == folder_index_.end() || IsSetAside(root, name))
       continue;
     const auto item = anime::db.Find(it->second);
     if (item && item->GetFolder().empty()) {
@@ -77,6 +108,9 @@ int Scanner::LinkFolders(const std::vector<std::pair<std::wstring, std::wstring>
 }
 
 bool Scanner::OnDirectory(const base::FileSearchResult& result) {
+  if (IsSetAside(result.root, result.name))
+    return false;
+
   // A folder named the way the organizer names show folders belongs to that show
   if (const auto it = folder_index_.find(ToLower_Copy(result.name)); it != folder_index_.end()) {
     if (const auto indexed = anime::db.Find(it->second)) {
@@ -326,7 +360,7 @@ void LinkLibraryFoldersAsync() {
     return;
 
   const auto roots = taiga::settings.GetLibraryFolders();
-  std::thread([roots]() {
+  base::GuardedThread([roots]() {
     // (root, name) of every folder up to three levels below a library folder
     std::vector<std::pair<std::wstring, std::wstring>> found;
     std::function<void(const std::wstring&, int)> walk = [&](const std::wstring& dir, int depth) {
@@ -340,6 +374,8 @@ void LinkLibraryFoldersAsync() {
             (data.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN))
           continue;
         const std::wstring name = data.cFileName;
+        if (IsSetAsideName(name))
+          continue;
         found.emplace_back(dir, name);
         if (depth < 3)
           walk(AddTrailingSlash(dir) + name, depth + 1);
@@ -355,6 +391,9 @@ void LinkLibraryFoldersAsync() {
       track::scanner.LinkFolders(found);
       ScanAvailableEpisodesQuick();
     });
+  }, [](const std::string& what) {
+    running = false;
+    LOGE(L"Could not link library folders: {}", StrToWstr(what));
   }).detach();
 }
 
@@ -395,7 +434,7 @@ void StartQuickScanListing() {
 
   const HWND hwnd = ui::DlgMain.GetWindowHandle();
 
-  std::thread([listing = std::move(listing), hwnd]() mutable {
+  base::GuardedThread([listing = std::move(listing), hwnd]() mutable {
     base::FileSearch search;
     search.options.log_errors = false;
     search.options.skip_directories = true;
@@ -420,6 +459,9 @@ void StartQuickScanListing() {
       delete raw;
       quick_scan_running = false;
     }
+  }, [](const std::string& what) {
+    quick_scan_running = false;
+    LOGE(L"Quick scan failed: {}", StrToWstr(what));
   }).detach();
 }
 

@@ -21,15 +21,19 @@
 #include "ui/dlg/dlg_library.h"
 
 #include <windows.h>
+#include <uxtheme.h>
 #include <windowsx.h>
 #include <shellapi.h>
 #include <winnetwk.h>
 
 #include <algorithm>
 #include <ctime>
+#include <mutex>
+#include <optional>
 #include <thread>
 
 #include "base/format.h"
+#include "base/guarded_thread.h"
 #include "base/gfx.h"
 #include "base/string.h"
 #include "media/anime_db.h"
@@ -73,6 +77,27 @@ organize::PathMap MapDrives() {
     if (::WNetGetConnectionW(drive, remote, &size) == NO_ERROR) map.AddAlias(remote, drive);
   }
   return map;
+}
+
+// Asking Windows about network drives can block, so it is done on a worker and
+// remembered. `refresh` asks again (workers only).
+organize::PathMap DriveMap(bool refresh = false) {
+  static std::mutex mutex;
+  static std::optional<organize::PathMap> cached;
+  if (!refresh) {
+    std::lock_guard lock(mutex);
+    if (cached) return *cached;
+  }
+  auto map = MapDrives();  // outside the lock: a slow refresh must not block readers
+  std::lock_guard lock(mutex);
+  cached = map;
+  return map;
+}
+
+// UI thread only.
+void ShowStopped(const std::string& what) {
+  const auto message = L"Library: " + StrToWstr(what);
+  ChangeStatusText(message);
 }
 
 bool HasExt(const std::wstring& name, std::initializer_list<const wchar_t*> exts) {
@@ -139,7 +164,10 @@ BOOL LibraryDialog::OnInitDialog() {
   }
   view_ = ::CreateWindowExW(0, kViewClass, L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_CLIPSIBLINGS, 0, 0, 10, 10,
                             GetWindowHandle(), nullptr, ::GetModuleHandleW(nullptr), nullptr);
-  const int dpi = ::GetDeviceCaps(::GetDC(nullptr), LOGPIXELSY);
+  if (ui::dark::Enabled()) ::SetWindowTheme(view_, L"DarkMode_Explorer", nullptr);  // dark scrollbars
+  const HDC screen = ::GetDC(nullptr);
+  const int dpi = ::GetDeviceCaps(screen, LOGPIXELSY);
+  ::ReleaseDC(nullptr, screen);
   const auto make = [dpi](int pt, int weight, const wchar_t* face) {
     return ::CreateFontW(-MulDiv(pt, dpi, 72), 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                          CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, face);
@@ -150,6 +178,8 @@ BOOL LibraryDialog::OnInitDialog() {
   heading_ = make(13, FW_SEMIBOLD, L"Segoe UI");
   symbol_ = make(11, FW_NORMAL, L"Segoe UI Symbol");
   glyph_ = make(16, FW_NORMAL, L"Segoe MDL2 Assets");
+  // have the drive list ready before anything needs it on this thread
+  base::GuardedThread([]() { DriveMap(true); }, [](const std::string&) {}).detach();
   if (roots_.empty()) roots_ = taiga::settings.GetLibraryFolders();
   if (root_ < 0 && roots_.size() == 1) SetRoot(0);
   return TRUE;
@@ -199,7 +229,7 @@ void LibraryDialog::RestoreState(int root, const std::wstring& path) {
 
 bool LibraryDialog::OpenPath(const std::wstring& path) {
   roots_ = taiga::settings.GetLibraryFolders();
-  const auto map = MapDrives();
+  const auto map = DriveMap();
   const std::wstring key = map.Key(path);
   for (size_t i = 0; i < roots_.size(); ++i) {
     const std::wstring root_key = map.Key(roots_[i]);
@@ -237,7 +267,8 @@ void LibraryDialog::Reload() {
   const int token = ++token_;
   if (view_) ::InvalidateRect(view_, nullptr, TRUE);
   const fs::path dir = path_;
-  std::thread([this, dir, token]() {
+  base::GuardedThread([this, dir, token]() {
+    DriveMap(true);
     std::vector<Entry> list;
     bool failed = false;
     WIN32_FIND_DATAW data;
@@ -266,7 +297,7 @@ void LibraryDialog::Reload() {
     PostToUi([this, token, failed, list = std::move(list)]() mutable {
       if (token != token_) return;  // the user already went somewhere else
       // folders linked to an anime of the list
-      const auto map = MapDrives();
+      const auto map = DriveMap();
       std::map<std::wstring, int> linked;
       for (auto& [id, item] : anime::db.items) {
         const auto folder = item.GetFolder();
@@ -294,7 +325,7 @@ void LibraryDialog::Reload() {
             if (e.name.size() > stem.size() && _wcsnicmp(e.name.c_str(), stem.c_str(), stem.size()) == 0) { e.attached_sub = true; break; }
       if (!videos.empty() && videos.size() <= 300) {  // group, resolution, codecs and subtitles of each episode (like the Local tab)
         details_loading_ = true;
-        std::thread([this, token, videos]() {
+        base::GuardedThread([this, token, videos]() {
           std::map<std::wstring, organize::LocalFile> found;
           for (const auto& v : videos) {
             found[fs::path(v).filename().wstring()] = organize::DescribeLocalFile(v);
@@ -305,8 +336,23 @@ void LibraryDialog::Reload() {
             details_loading_ = false;
             if (view_) ::InvalidateRect(view_, nullptr, FALSE);
           });
+        }, [this, token](const std::string& what) {
+          PostToUi([this, token, what]() {
+            if (token != token_) return;
+            details_loading_ = false;
+            ShowStopped(what);
+            if (view_) ::InvalidateRect(view_, nullptr, FALSE);
+          });
         }).detach();
       }
+      if (view_) ::InvalidateRect(view_, nullptr, FALSE);
+    });
+  }, [this, token](const std::string& what) {
+    PostToUi([this, token, what]() {
+      if (token != token_) return;
+      loading_ = false;
+      failed_ = true;
+      ShowStopped(what);
       if (view_) ::InvalidateRect(view_, nullptr, FALSE);
     });
   }).detach();
@@ -320,6 +366,14 @@ void LibraryDialog::UpdateScrollbar(int client_height) {
   scroll_ = std::clamp<int>(scroll_, 0, std::max<int>(0, content_height_ - client_height));
   si.nPos = scroll_;
   ::SetScrollInfo(view_, SB_VERT, &si, TRUE);
+}
+
+// Clamped before the next paint, so nothing is ever drawn past either end
+void LibraryDialog::ScrollTo(int position) {
+  RECT client{};
+  ::GetClientRect(view_, &client);
+  scroll_ = std::clamp<int>(position, 0, std::max<int>(0, content_height_ - client.bottom));
+  ::InvalidateRect(view_, nullptr, FALSE);
 }
 
 void LibraryDialog::Paint(HDC hdc, const RECT& client) {
@@ -406,12 +460,14 @@ void LibraryDialog::Paint(HDC hdc, const RECT& client) {
     RECT r{x, bar_top, width - margin, bar_top + bar_h};
     text_at(L"Library folders", S(r), heading_, ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
   }
+  int seasons_left = width - margin;
   {  // the other half of this page: the seasons browser (the Seasons page has the switch back)
     const std::wstring label = L"Seasons";
     SIZE sz{};
     ::SelectObject(hdc, font_);
     ::GetTextExtentPoint32W(hdc, label.c_str(), static_cast<int>(label.size()), &sz);
     RECT r{width - margin - (sz.cx + ScaleX(28)), bar_top, width - margin, bar_top + bar_h};
+    seasons_left = r.left;
     hits_.push_back({Hit::Seasons, r, 0});
     const RECT s = S(r);
     fill_round(s, chip, ScaleX(16));
@@ -454,8 +510,10 @@ void LibraryDialog::Paint(HDC hdc, const RECT& client) {
     }
     std::wstring summary = loading_ ? L"Loading..." : failed_ ? L"Could not read this folder." : L"{} folders · {} files · {}"_format(dirs, files, FormatSize(total));
     if (details_loading_) summary += L"  ·  reading file details...";
-    RECT r{width - margin - ScaleX(360), bar_top, width - margin, bar_top + bar_h};
-    text_at(summary, S(r), small_, dim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    const int right = seasons_left - ScaleX(12);
+    RECT r{std::max<int>(right - ScaleX(360), x + ScaleX(8)), bar_top, right, bar_top + bar_h};  // x = end of the breadcrumb
+    if (r.right > r.left)
+      text_at(summary, S(r), small_, dim, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
   }
 
   const auto section = [&](const std::wstring& title) {
@@ -683,7 +741,7 @@ void LibraryDialog::OnContextMenu(POINT pt) {
           FetchJapaneseSubtitles({path.wstring()}, nullptr, entry.anime_id ? GetSubtitleGroups(entry.anime_id) : std::vector<std::wstring>{});
         } else {
           const int anime_id = entry.anime_id;
-          std::thread([path, anime_id]() {
+          base::GuardedThread([path, anime_id]() {
             std::vector<std::wstring> videos;
             std::error_code ec;
             for (fs::recursive_directory_iterator it(path, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end;
@@ -693,6 +751,8 @@ void LibraryDialog::OnContextMenu(POINT pt) {
               if (!videos.empty())
                 FetchJapaneseSubtitles(videos, nullptr, anime_id ? GetSubtitleGroups(anime_id) : std::vector<std::wstring>{});
             });
+          }, [](const std::string& what) {
+            PostToUi([what]() { ShowStopped(what); });
           }).detach();
         }
         break;
@@ -738,16 +798,17 @@ LRESULT LibraryDialog::ViewProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM l
         case SB_PAGEUP: pos -= si.nPage; break;
         case SB_PAGEDOWN: pos += si.nPage; break;
         case SB_THUMBTRACK: pos = si.nTrackPos; break;
+        case SB_TOP: pos = 0; break;
+        case SB_BOTTOM: pos = si.nMax; break;
       }
-      scroll_ = pos;
-      ::InvalidateRect(hwnd, nullptr, FALSE);
+      ScrollTo(pos);
       return 0;
     }
     case WM_MOUSEWHEEL:
-      scroll_ -= GET_WHEEL_DELTA_WPARAM(wparam) * ScaleY(60) / WHEEL_DELTA;
-      scroll_ = std::max(0, scroll_);
-      ::InvalidateRect(hwnd, nullptr, FALSE);
+      ScrollTo(scroll_ - GET_WHEEL_DELTA_WPARAM(wparam) * ScaleY(60) / WHEEL_DELTA);
       return 0;
+    case WM_GETDLGCODE:
+      return DLGC_WANTARROWS;
     case WM_XBUTTONUP:
       if (HIWORD(wparam) == XBUTTON2) DlgMain.navigation.GoForward();
       else DlgMain.navigation.GoBack();
@@ -755,6 +816,18 @@ LRESULT LibraryDialog::ViewProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM l
     case WM_KEYDOWN:
       if (wparam == VK_BACK || wparam == VK_BROWSER_BACK) Activate({Hit::Back, {}, 0}, false);
       else if (wparam == VK_F5) Reload();
+      else {
+        RECT client{};
+        ::GetClientRect(hwnd, &client);
+        switch (wparam) {
+          case VK_UP: ScrollTo(scroll_ - ScaleY(30)); break;
+          case VK_DOWN: ScrollTo(scroll_ + ScaleY(30)); break;
+          case VK_PRIOR: ScrollTo(scroll_ - client.bottom); break;
+          case VK_NEXT: ScrollTo(scroll_ + client.bottom); break;
+          case VK_HOME: ScrollTo(0); break;
+          case VK_END: ScrollTo(content_height_); break;
+        }
+      }
       return 0;
     case WM_LBUTTONDOWN:
     case WM_LBUTTONDBLCLK: {

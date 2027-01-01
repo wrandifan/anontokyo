@@ -26,6 +26,7 @@
 #include "taiga/debug.h"
 #include "taiga/resource.h"
 #include "ui/dlg/dlg_anime_list.h"
+#include "ui/dlg/dlg_anime_page.h"
 #include "ui/dlg/dlg_main.h"
 #include "ui/dlg/dlg_library.h"
 #include "taiga/settings.h"
@@ -96,6 +97,9 @@ LRESULT MainDialog::OnTreeNotify(LPARAM lParam) {
           return CDRF_NOTIFYITEMDRAW;
         case CDDS_ITEMPREPAINT: {
           // The sidebar rows are drawn here: roomy rows, a solid accent highlight, group labels
+          // The tree also asks to draw rows that have no area (on hover, among others). Drawing
+          // them would centre their text and icons on the top edge, over the first row.
+          if (::IsRectEmpty(&pCD->nmcd.rc)) return CDRF_SKIPDEFAULT;
           const bool dark = ui::dark::Enabled();
           const bool collapsed = sidebar_collapsed_;
           const HDC hdc = pCD->nmcd.hdc;
@@ -175,13 +179,27 @@ LRESULT MainDialog::OnTreeNotify(LPARAM lParam) {
             label.left = x + icon + ScaleX(10);
             label.right -= ScaleX(8);
             ::SetBkMode(hdc, TRANSPARENT);
-            ::SetTextColor(hdc, selected ? RGB(255, 255, 255) : ui::dark::SysColor(COLOR_WINDOWTEXT));
+            ::SetTextColor(hdc, selected ? ui::dark::AccentText() : ui::dark::SysColor(COLOR_WINDOWTEXT));
             ::SelectObject(hdc, reinterpret_cast<HFONT>(::SendMessageW(treeview.GetWindowHandle(), WM_GETFONT, 0, 0)));
             ::DrawTextW(hdc, text, -1, &label, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
           }
           return CDRF_SKIPDEFAULT;
         }
       }
+      break;
+    }
+    // Clicking the row that is already selected sends no selection change: close an open anime page here
+    case NM_CLICK: {
+      TVHITTESTINFO ht = {0};
+      treeview.HitTest(&ht, true);
+      if (!ht.hItem || !(ht.flags & (TVHT_ONITEM | TVHT_ONITEMINDENT | TVHT_ONITEMRIGHT)) ||
+          ht.hItem != TreeView_GetSelection(treeview.GetWindowHandle()) || !DlgAnimePage.IsOpen())
+        break;
+      const int page = static_cast<int>(treeview.GetItemData(ht.hItem));
+      if (page >= kLibraryFolderRow)
+        navigation.SetCurrentPage(kSidebarItemLibrary);
+      else if (page < kSidebarActionSync && !treeview.IsSeparator(page))
+        navigation.SetCurrentPage(page);
       break;
     }
     // Item select

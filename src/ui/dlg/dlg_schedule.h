@@ -52,8 +52,13 @@ private:
     RECT rect;  // in content coordinates (before scrolling)
   };
 
+  void ShowMenu(int media_id, POINT screen);  // right-click menu of a card
+  void FetchThen(int media_id, bool menu);      // get an unknown show's details, then open it or its menu
+  void OpenAnime(int media_id);   // the anime page; a show that is not in the local database is fetched first
   void LoadWeek(bool force);
-  void Rebuild();                 // filters and positions the cards
+  void Rebuild();                 // filters the week, then Layout()
+  void Layout();                  // positions the filtered cards
+  void ScrollTo(int x, int y);
   void UpdateScrollbar();
   void Paint(HDC hdc, const RECT& client);
   void LoadFilters();
@@ -68,12 +73,16 @@ private:
   std::time_t week_start_ = 0, week_end_ = 0;
   std::vector<organize::Airing> all_;
   std::vector<Card> cards_;
-  int content_height_ = 0, scroll_ = 0, column_width_ = 0;
+  int content_height_ = 0, scroll_ = 0, scroll_x_ = 0, column_width_ = 0;
   bool loading_ = false;
+  int pending_open_ = 0, pending_tries_ = 0;
+  bool pending_menu_ = false;
+  POINT pending_point_{};
   int load_token_ = 0;
   std::map<int, std::unique_ptr<base::Image>> covers_;
   bool covers_busy_ = false;
-  std::set<int> cover_failed_;
+  std::set<int> cover_checked_;  // looked for (and fetched if missing) this session
+  std::set<int> cover_have_;     // file present under data\schedule\covers
 
   HFONT font_ = nullptr, bold_ = nullptr, small_ = nullptr, symbol_ = nullptr;
 };

@@ -88,6 +88,8 @@ MainDialog::MainDialog() {
 
 // The sidebar tree scrolls with the wheel and keys, but never shows its own scroll bar: the bar used to
 // take 17 px from the icon-only rail and push the icons off centre.
+static void SetSidebarTooltips(HWND tree, bool on);
+
 static LRESULT CALLBACK SidebarTreeProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR, DWORD_PTR) {
   if (message == WM_NCCALCSIZE || message == WM_NCPAINT || message == WM_SIZE) {
     LONG style = ::GetWindowLongW(hwnd, GWL_STYLE);
@@ -114,7 +116,9 @@ BOOL MainDialog::OnInitDialog() {
 
   // Create default brushes and fonts
   ui::Theme.CreateBrushes();
-  ui::Theme.CreateFonts(GetDC());
+  const HDC dc = GetDC();
+  ui::Theme.CreateFonts(dc);
+  ::ReleaseDC(GetWindowHandle(), dc);
 
   // Create controls
   CreateDialogControls();
@@ -228,6 +232,7 @@ void MainDialog::CreateDialogControls() {
   treeview.SetItemHeight(sidebar_collapsed_ ? ScaleY(26) : ScaleY(28));
   treeview.SetTheme();
   ::SetWindowSubclass(treeview.GetWindowHandle(), SidebarTreeProc, 1, 0);
+  SetSidebarTooltips(treeview.GetWindowHandle(), sidebar_collapsed_);
   if (taiga::settings.GetAppOptionHideSidebar()) {
     treeview.Hide();
   }
@@ -251,7 +256,7 @@ void MainDialog::CreateDialogControls() {
   treeview.hti.push_back(treeview.InsertItem(L"Library", ui::kIcon16_Folder, kSidebarItemLibrary, nullptr));
   treeview.hti.push_back(treeview.InsertItem(nullptr, -1, kSidebarItemSeparator2, nullptr));
   treeview.hti.push_back(treeview.InsertItem(L"Search", ui::kIcon16_Search, kSidebarItemSearch, nullptr));
-  treeview.hti.push_back(nullptr);  // Seasons is the other half of the Library page (no row of its own)
+  treeview.hti.push_back(treeview.InsertItem(L"Seasons", ui::kIcon16_Calendar, kSidebarItemSeasons, nullptr));
   treeview.hti.push_back(treeview.InsertItem(L"Schedule", ui::kIcon16_Clock, kSidebarItemSchedule, nullptr));
   treeview.hti.push_back(treeview.InsertItem(L"Torrents", ui::kIcon16_Feed, kSidebarItemFeeds, nullptr));
   treeview.hti.push_back(treeview.InsertItem(nullptr, -1, kSidebarItemSeparator3, nullptr));
@@ -858,7 +863,7 @@ void MainDialog::PaintSidebarHeader(HDC hdc) {
     fill(circle, signed_in ? accent : (dark ? RGB(80, 80, 84) : RGB(190, 192, 198)), 0, true);
     RECT letter = circle;
     ::SelectObject(hdc, font);
-    ::SetTextColor(hdc, RGB(255, 255, 255));
+    ::SetTextColor(hdc, signed_in ? ui::dark::AccentText() : RGB(255, 255, 255));
     const std::wstring initial = std::wstring(1, static_cast<wchar_t>(::towupper(name[0])));
     ::DrawTextW(hdc, initial.c_str(), -1, &letter, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
   }
@@ -923,8 +928,16 @@ void MainDialog::LoadSidebarState() {
     sidebar_collapsed_ = text.find('1') != std::string::npos;
 }
 
+// The rows are drawn by us, so the tree's own tooltips would pop up over the page next to the sidebar for
+// every hovered row. Only the icon-only rail needs them (the names are not visible there).
+static void SetSidebarTooltips(HWND tree, bool on) {
+  const LONG_PTR style = ::GetWindowLongPtrW(tree, GWL_STYLE);
+  ::SetWindowLongPtrW(tree, GWL_STYLE, on ? (style & ~static_cast<LONG_PTR>(TVS_NOTOOLTIPS)) : (style | TVS_NOTOOLTIPS));
+}
+
 void MainDialog::SetSidebarCollapsed(bool collapsed) {
   sidebar_collapsed_ = collapsed;
+  SetSidebarTooltips(treeview.GetWindowHandle(), collapsed);
   treeview.SetItemHeight(collapsed ? ScaleY(26) : ScaleY(28));
   SaveToFile(collapsed ? "1" : "0", taiga::GetPath(taiga::Path::Data) + L"sidebar.txt");
   UpdateControlPositions();
@@ -983,15 +996,17 @@ void MainDialog::PaintNowPlayingCard(HDC hdc) {
   ::SetTextColor(hdc, accent);
   ::DrawTextW(hdc, L"NOW PLAYING", -1, &line, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
 
-  RECT title{tx, line.bottom, card.right - pad, line.bottom + ScaleY(34)};
   ::SelectObject(hdc, bold);
+  TEXTMETRICW tm{};
+  ::GetTextMetricsW(hdc, &tm);
+  RECT title{tx, line.bottom, card.right - pad, line.bottom + 3 * tm.tmHeight};  // up to three lines of title
   ::SetTextColor(hdc, ink);
   const auto name = anime::GetPreferredTitle(*item);
-  ::DrawTextW(hdc, name.c_str(), -1, &title, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
+  ::DrawTextW(hdc, name.c_str(), -1, &title, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX | DT_EDITCONTROL);
 
   std::wstring episode = L"Episode " + anime::GetEpisodeRange(CurrentEpisode);
   if (item->GetEpisodeCount() > 1) episode += L" / " + std::to_wstring(item->GetEpisodeCount());
-  RECT ep{tx, title.bottom, card.right - pad, title.bottom + ScaleY(16)};
+  RECT ep{tx, title.bottom + ScaleY(2), card.right - pad, title.bottom + ScaleY(2) + tm.tmHeight};
   ::SelectObject(hdc, font);
   ::SetTextColor(hdc, dim);
   ::DrawTextW(hdc, episode.c_str(), -1, &ep, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
@@ -1204,7 +1219,7 @@ void MainDialog::UpdateControlPositions(const SIZE* size) {
       rect_tree.top = rect_header_.bottom;
     }
     if (card_anime_id_ > 0 && !sidebar_collapsed_) {  // the now playing card sits under the list of pages
-      const int card_h = ScaleY(112);
+      const int card_h = ScaleY(128);
       rect_card_.Set(rect_sidebar_.left + ScaleX(8), rect_sidebar_.bottom - card_h - ScaleY(8),
                      rect_sidebar_.right - ScaleX(8), rect_sidebar_.bottom - ScaleY(8));
       rect_tree.bottom = rect_card_.top - ScaleY(6);
@@ -1360,8 +1375,18 @@ int MainDialog::Navigation::GetCurrentPage() {
 }
 
 void MainDialog::Navigation::SetCurrentPage(int page, bool add_to_history) {
-  if (page == current_page_)
+  // With nothing playing there is nothing to show under Now Playing (the old, empty details view): Home instead
+  if (page == kSidebarItemNowPlaying && CurrentEpisode.anime_id == anime::ID_UNKNOWN)
+    page = kSidebarItemHome;
+
+  if (page == current_page_) {
+    // Choosing the page under an open anime page goes back to it (Now Playing is the anime page itself)
+    if (page != kSidebarItemNowPlaying && DlgAnimePage.IsOpen()) {
+      DlgAnimePage.Close();
+      if (add_to_history) Record();
+    }
     return;
+  }
 
   int previous_page = current_page_;
   current_page_ = page;

@@ -24,7 +24,7 @@
 TEST_CASE("Deluge: files of unfinished torrents are recognized by their path") {
   organize::SetUnfinishedFilesForTest({"[ASW] Sakugan (Batch)/[ASW] Sakugan - 02 [1080p].mkv", "single.mkv"});
   CHECK(organize::IsInUnfinishedTorrent(L"Z:\\anime\\[ASW] Sakugan (Batch)\\[ASW] Sakugan - 02 [1080p].mkv"));
-  CHECK(organize::IsInUnfinishedTorrent(L"\\\\TRUENAS\\smoge\\anime\\[asw] sakugan (batch)\\[ASW] SAKUGAN - 02 [1080p].MKV"));
+  CHECK(organize::IsInUnfinishedTorrent(L"\\\\NAS\\tank\\anime\\[asw] sakugan (batch)\\[ASW] SAKUGAN - 02 [1080p].MKV"));
   CHECK(organize::IsInUnfinishedTorrent(L"Z:\\anime\\single.mkv"));
   // same file name in another folder is not the torrent's file
   CHECK_FALSE(organize::IsInUnfinishedTorrent(L"Z:\\anime\\2021\\Fall\\Sakugan\\[ASW] Sakugan - 02 [1080p].mkv"));

@@ -21,8 +21,8 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <fstream>
-#include <mutex>
 #include <set>
 #include <sstream>
 
@@ -34,14 +34,21 @@ namespace organize {
 
 namespace {
 
-std::mutex g_sources_mutex;
-std::set<fs::path> g_sources;  // folders that files were moved out of
-bool g_prune_enabled = true;
+// Folders that files were moved out of, per thread: a run moves and prunes on its own thread, so moves
+// made elsewhere (Review, undo) never widen what it prunes.
+thread_local std::set<fs::path> t_sources;
+std::atomic<bool> g_prune_enabled{true};
 
 void RememberSource(const fs::path& dir) {
-  if (dir.empty()) return;
-  std::lock_guard<std::mutex> lock(g_sources_mutex);
-  g_sources.insert(dir);
+  if (!dir.empty()) t_sources.insert(dir);
+}
+
+// A path an undo entry may act on: a full path to something below a drive or share, without "..".
+bool IsSensiblePath(const fs::path& path) {
+  if (!path.is_absolute() || !path.has_relative_path() || !path.has_filename()) return false;
+  for (const auto& part : path)
+    if (part == "..") return false;
+  return true;
 }
 
 std::wstring ErrorText(DWORD code) {
@@ -99,13 +106,14 @@ std::vector<PlannedMove> PlanMoves(const std::vector<Move>& moves,
     std::error_code ec;
     const auto to_key = key(move.to);
 
-    if (key(move.from) == to_key) {
+    const bool case_only = key(move.from) == to_key && IsCaseOnlyRename(move.from, move.to);
+    if (key(move.from) == to_key && !case_only) {
       planned.status = MoveStatus::Unchanged;
     } else if (!fs::exists(move.from, ec)) {
       planned.status = MoveStatus::MissingSource;
     } else if (claimed.count(to_key)) {
       planned.status = MoveStatus::DestinationClaimed;
-    } else if (fs::exists(move.to, ec)) {
+    } else if (fs::exists(move.to, ec) && !(case_only && fs::equivalent(move.from, move.to, ec))) {
       planned.status = MoveStatus::DestinationExists;
     } else {
       claimed.insert(to_key);
@@ -197,13 +205,28 @@ bool UndoLog::Load(const fs::path& file, std::vector<Move>* undo_entries,
 
 ////////////////////////////////////////////////////////////////////////////////
 
+bool IsCaseOnlyRename(const fs::path& from, const fs::path& to) {
+  return PathKey(from) == PathKey(to) && from.filename().wstring() != to.filename().wstring();
+}
+
 bool MoveFileNoOverwrite(const fs::path& from, const fs::path& to,
                          std::wstring* error) {
   std::error_code ec;
+  // Folders made for a move that then fails (path too long, file in use) are removed again.
+  std::vector<fs::path> created;
+  const auto remove_created = [&]() {
+    for (const auto& dir : created) {
+      std::error_code removed;
+      fs::remove(dir, removed);  // fails, harmlessly, unless the folder is empty
+    }
+  };
   if (to.has_parent_path()) {
+    for (auto dir = to.parent_path(); dir.has_relative_path() && !fs::exists(dir, ec); dir = dir.parent_path())
+      created.push_back(dir);  // deepest first
     fs::create_directories(to.parent_path(), ec);
     if (ec) {
       SetError(error, L"Cannot create folder " + to.parent_path().wstring());
+      remove_created();
       return false;
     }
   }
@@ -212,6 +235,7 @@ bool MoveFileNoOverwrite(const fs::path& from, const fs::path& to,
   // COPY_ALLOWED covers a destination on another volume.
   if (!MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_COPY_ALLOWED)) {
     SetError(error, ErrorText(GetLastError()));
+    remove_created();
     return false;
   }
   RememberSource(from.parent_path());
@@ -219,6 +243,7 @@ bool MoveFileNoOverwrite(const fs::path& from, const fs::path& to,
 }
 
 ApplyResult ApplyMoves(const std::vector<PlannedMove>& plan, UndoLog& log) {
+  ForgetMovedSources();
   ApplyResult result;
   for (const auto& planned : plan) {
     if (planned.status != MoveStatus::Ready) {
@@ -258,7 +283,13 @@ UndoResult UndoMoves(const fs::path& log_file) {
 
   for (auto it = entries.rbegin(); it != entries.rend(); ++it) {
     std::error_code ec;
-    if (!fs::exists(it->from, ec) || fs::exists(it->to, ec)) {
+    if (!IsSensiblePath(it->from) || !IsSensiblePath(it->to)) {
+      ++result.skipped;
+      result.messages.push_back(L"Cannot undo, not a full path: " + it->from.wstring() + L" -> " + it->to.wstring());
+      continue;
+    }
+    const bool case_only = IsCaseOnlyRename(it->from, it->to) && fs::equivalent(it->from, it->to, ec);
+    if (!fs::exists(it->from, ec) || (!case_only && fs::exists(it->to, ec))) {
       ++result.skipped;
       result.messages.push_back(L"Cannot undo: " + it->from.wstring());
     } else if (MoveFileNoOverwrite(it->from, it->to, &error)) {
@@ -274,12 +305,11 @@ UndoResult UndoMoves(const fs::path& log_file) {
 
 void SetPruneEmptyFolders(bool enabled) { g_prune_enabled = enabled; }
 
+void ForgetMovedSources() { t_sources.clear(); }
+
 size_t PruneMovedSources(const fs::path& stop_at) {
   std::set<fs::path> sources;
-  {
-    std::lock_guard<std::mutex> lock(g_sources_mutex);
-    sources.swap(g_sources);
-  }
+  sources.swap(t_sources);
   size_t removed = 0;
   if (!g_prune_enabled) return removed;
   for (const auto& dir : sources) removed += PruneEmptyFolders(dir, stop_at);

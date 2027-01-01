@@ -56,6 +56,7 @@ private:
   bool busy_ = false;
   bool previewed_ = false;
   int previewed_mode_ = -1;
+  std::vector<organize::PlanItem> previewed_items_;  // Apply moves nothing else
 };
 
 extern OrganizeDialog DlgOrganize;

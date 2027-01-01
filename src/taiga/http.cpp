@@ -79,8 +79,30 @@ static hypr::Proxy GetProxy() {
   return proxy;
 }
 
+// Keeps access tokens and cookies out of the debug log. A chunk can hold several header lines, and
+// libcurl also repeats HTTP/2 headers in its info text.
+static std::string Redact(std::string_view data) {
+  std::string text{data};
+  std::string lower = text;
+  for (auto& c : lower) {
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+  }
+  for (const std::string_view name : {"authorization:", "cookie:"}) {
+    for (size_t pos = 0; (pos = lower.find(name, pos)) != std::string::npos;) {
+      pos += name.size();
+      size_t end = lower.find_first_of("\r\n", pos);
+      if (end == std::string::npos) end = lower.size();
+      const std::string_view mask = " [redacted]";
+      text.replace(pos, end - pos, mask);
+      lower.replace(pos, end - pos, mask);
+    }
+  }
+  return text;
+}
+
 static void Debug(const curl_infotype type, std::string_view data) {
-  auto str = StrToWstr(std::string{data});
+  const bool has_headers = type == CURLINFO_TEXT || type == CURLINFO_HEADER_IN || type == CURLINFO_HEADER_OUT;
+  auto str = has_headers ? StrToWstr(Redact(data)) : std::wstring{};
   Trim(str, L" \r\n");
 
   switch (type) {

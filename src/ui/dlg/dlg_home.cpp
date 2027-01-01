@@ -21,6 +21,7 @@
 #include "ui/dlg/dlg_home.h"
 
 #include <windows.h>
+#include <uxtheme.h>
 #include <windowsx.h>
 
 #include <algorithm>
@@ -96,7 +97,10 @@ BOOL HomeDialog::OnInitDialog() {
   }
   view_ = ::CreateWindowExW(0, kViewClass, L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_CLIPSIBLINGS, 0, 0, 10, 10,
                             GetWindowHandle(), nullptr, ::GetModuleHandleW(nullptr), nullptr);
-  const int dpi = ::GetDeviceCaps(::GetDC(nullptr), LOGPIXELSY);
+  if (ui::dark::Enabled()) ::SetWindowTheme(view_, L"DarkMode_Explorer", nullptr);  // dark scrollbars
+  const HDC screen = ::GetDC(nullptr);
+  const int dpi = ::GetDeviceCaps(screen, LOGPIXELSY);
+  ::ReleaseDC(nullptr, screen);
   const auto make = [dpi](int pt, int weight, const wchar_t* face) {
     return ::CreateFontW(-MulDiv(pt, dpi, 72), 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                          CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, face);
@@ -126,32 +130,45 @@ INT_PTR HomeDialog::DialogProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lPara
 
 void HomeDialog::OnSize(UINT uMsg, UINT nType, SIZE size) {
   if (uMsg != WM_SIZE || !view_) return;
-  ::SetWindowPos(view_, nullptr, 0, 0, size.cx, size.cy, SWP_NOZORDER);
-  Layout();
+  ::SetWindowPos(view_, nullptr, 0, 0, size.cx, size.cy, SWP_NOZORDER);  // the view lays out on its WM_SIZE
 }
 
 // Episodes of shown-on-the-list anime that air soon, read from the Schedule page's saved week
 // (no network). The row stays empty until the Schedule has been opened once.
-void HomeDialog::LoadAiringSoon(Section& section) {
+void HomeDialog::ReadSchedule() {
+  const std::wstring path = taiga::GetPath(taiga::Path::Data) + L"schedule_cache.json";
+  WIN32_FILE_ATTRIBUTE_DATA info{};
+  if (!::GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info)) {
+    airing_.clear();
+    airing_stamp_ = 0;
+    return;
+  }
+  const unsigned long long stamp =
+      (static_cast<unsigned long long>(info.ftLastWriteTime.dwHighDateTime) << 32) | info.ftLastWriteTime.dwLowDateTime;
+  if (stamp == airing_stamp_) return;
   std::string content;
   Json json;
-  if (!ReadFromFile(taiga::GetPath(taiga::Path::Data) + L"schedule_cache.json", content) ||
-      !JsonParseString(content, json) || !json.is_object() || !json.contains("entries"))
-    return;
+  if (!ReadFromFile(path, content) || !JsonParseString(content, json) || !json.is_object() || !json.contains("entries"))
+    return;  // half written: try again on the next rebuild
+  airing_stamp_ = stamp;
+  airing_.clear();
+  for (const auto& e : json["entries"])
+    airing_.push_back({e.value("at", 0LL), e.value("id", 0), e.value("ep", 0)});
+}
+
+void HomeDialog::LoadAiringSoon(Section& section) {
+  ReadSchedule();
   const long long now = std::time(nullptr);
-  struct Entry { long long at; int id, episode; };
-  std::vector<Entry> found;
-  for (const auto& e : json["entries"]) {
-    const long long at = e.value("at", 0LL);
-    const int id = e.value("id", 0);
-    if (at < now - 3600 || at > now + 3 * 86400) continue;
-    const auto item = anime::db.Find(id);
+  std::vector<Airing> found;
+  for (const auto& e : airing_) {
+    if (e.at < now - 3600 || e.at > now + 3 * 86400) continue;
+    const auto item = anime::db.Find(e.id);
     if (!item) continue;
     const auto status = item->GetMyStatus();
     if (status != anime::MyStatus::Watching && status != anime::MyStatus::PlanToWatch) continue;
-    found.push_back({at, id, e.value("ep", 0)});
+    found.push_back(e);
   }
-  std::sort(found.begin(), found.end(), [](const Entry& a, const Entry& b) { return a.at < b.at; });
+  std::sort(found.begin(), found.end(), [](const Airing& a, const Airing& b) { return a.at < b.at; });
   for (const auto& f : found) {
     Card card;
     card.anime_id = f.id;
@@ -268,6 +285,12 @@ void HomeDialog::UpdateScrollbar() {
   ::SetScrollInfo(view_, SB_VERT, &si, TRUE);
 }
 
+void HomeDialog::ScrollTo(int position) {
+  scroll_ = position;
+  UpdateScrollbar();  // clamps
+  ::InvalidateRect(view_, nullptr, FALSE);
+}
+
 void HomeDialog::ScrollRow(Section& section, int direction) {
   const int step = (ScaleX(124) + ScaleX(14)) * 3;
   section.offset = std::clamp(section.offset + direction * step, 0, section.max_offset);
@@ -303,9 +326,16 @@ void HomeDialog::Paint(HDC hdc, const RECT& client) {
 
   missing_covers_ = false;
   const int card_w = ScaleX(124), cover_h = ScaleY(176);
+  if (scaled_size_.cx != card_w || scaled_size_.cy != cover_h) {
+    for (auto& [id, cover] : scaled_) ::DeleteObject(cover.bitmap);
+    scaled_.clear();
+    scaled_size_ = {card_w, cover_h};
+  }
+  const HDC cache_dc = ::CreateCompatibleDC(hdc);
   for (auto& s : sections_) {
     RECT head{margin, s.top - scroll_, s.left.left - ScaleX(8), s.top + ScaleY(34) - scroll_};
-    if (head.bottom < 0 || head.top > client.bottom) continue;
+    // the section spans heading + cards; skip it only when all of it is off screen
+    if (s.row.bottom - scroll_ + ScaleY(4) < 0 || head.top > client.bottom) continue;
     ::SelectObject(hdc, heading_);
     ::SetTextColor(hdc, ink);
     ::DrawTextW(hdc, s.title.c_str(), -1, &head, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
@@ -345,10 +375,22 @@ void HomeDialog::Paint(HDC hdc, const RECT& client) {
       if (r.right < s.row.left || r.left > s.row.right) continue;
       RECT cover{r.left, r.top, r.left + card_w, r.top + cover_h};
       if (const auto image = ui::image_db.GetImage(c.anime_id)) {
-        ::SetStretchBltMode(hdc, HALFTONE);
-        ::SetBrushOrgEx(hdc, 0, 0, nullptr);
-        ::StretchBlt(hdc, cover.left, cover.top, card_w, cover_h, image->dc.Get(), 0, 0, image->rect.Width(),
-                     image->rect.Height(), SRCCOPY);
+        auto& [source, scaled] = scaled_[c.anime_id];
+        const auto current = static_cast<HBITMAP>(::GetCurrentObject(image->dc.Get(), OBJ_BITMAP));
+        if (!scaled || source != current) {  // the slow smooth scaling runs once per cover, not on every repaint
+          if (scaled) ::DeleteObject(scaled);
+          source = current;
+          scaled = ::CreateCompatibleBitmap(hdc, card_w, cover_h);
+          const HGDIOBJ prev = ::SelectObject(cache_dc, scaled);
+          ::SetStretchBltMode(cache_dc, HALFTONE);
+          ::SetBrushOrgEx(cache_dc, 0, 0, nullptr);
+          ::StretchBlt(cache_dc, 0, 0, card_w, cover_h, image->dc.Get(), 0, 0, image->rect.Width(),
+                       image->rect.Height(), SRCCOPY);
+          ::SelectObject(cache_dc, prev);
+        }
+        const HGDIOBJ prev = ::SelectObject(cache_dc, scaled);
+        ::BitBlt(hdc, cover.left, cover.top, card_w, cover_h, cache_dc, 0, 0, SRCCOPY);
+        ::SelectObject(cache_dc, prev);
       } else {
         const HBRUSH b = ::CreateSolidBrush(dark ? RGB(52, 52, 54) : RGB(226, 228, 232));
         ::FillRect(hdc, &cover, b);
@@ -367,7 +409,7 @@ void HomeDialog::Paint(HDC hdc, const RECT& client) {
         ::SelectObject(hdc, ob);
         ::DeleteObject(b);
         ::SelectObject(hdc, symbol_);
-        ::SetTextColor(hdc, RGB(255, 255, 255));
+        ::SetTextColor(hdc, ui::dark::AccentText());
         p.left += ScaleX(2);
         ::DrawTextW(hdc, L"\u25B6", -1, &p, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
       }
@@ -382,6 +424,7 @@ void HomeDialog::Paint(HDC hdc, const RECT& client) {
     }
     ::RestoreDC(hdc, saved);
   }
+  ::DeleteDC(cache_dc);
   if (missing_covers_) ::SetTimer(view_, kCoverTimer, 2000, nullptr);
 }
 
@@ -426,9 +469,22 @@ LRESULT HomeDialog::ViewProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
         case SB_PAGEDOWN: pos += si.nPage; break;
         case SB_THUMBTRACK: pos = si.nTrackPos; break;
       }
-      scroll_ = pos;
-      UpdateScrollbar();
-      ::InvalidateRect(hwnd, nullptr, FALSE);
+      ScrollTo(pos);
+      return 0;
+    }
+    case WM_GETDLGCODE:
+      return DLGC_WANTARROWS;  // otherwise IsDialogMessage eats the arrow keys
+    case WM_KEYDOWN: {
+      RECT client{};
+      ::GetClientRect(hwnd, &client);
+      switch (wparam) {
+        case VK_UP: ScrollTo(scroll_ - ScaleY(40)); break;
+        case VK_DOWN: ScrollTo(scroll_ + ScaleY(40)); break;
+        case VK_PRIOR: ScrollTo(scroll_ - client.bottom); break;
+        case VK_NEXT: ScrollTo(scroll_ + client.bottom); break;
+        case VK_HOME: ScrollTo(0); break;
+        case VK_END: ScrollTo(content_height_); break;
+      }
       return 0;
     }
     case WM_MOUSEWHEEL: {
@@ -447,9 +503,7 @@ LRESULT HomeDialog::ViewProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
           }
         }
       }
-      scroll_ -= delta * ScaleY(60) / WHEEL_DELTA;
-      UpdateScrollbar();
-      ::InvalidateRect(hwnd, nullptr, FALSE);
+      ScrollTo(scroll_ - delta * ScaleY(60) / WHEEL_DELTA);
       return 0;
     }
     case WM_LBUTTONDOWN:

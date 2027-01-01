@@ -42,6 +42,8 @@ COLORREF SysColor(int index);
 COLORREF Adapt(COLORREF light);
 // The Windows accent colour (a blue when it cannot be read)
 COLORREF Accent();
+// Black or white, whichever reads better on the accent colour
+COLORREF AccentText();
 
 // Themes a control (and its children) again. Call after code that sets a visual style of its own
 // (SetWindowTheme), which would otherwise put the light version back.

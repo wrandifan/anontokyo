@@ -37,6 +37,8 @@
 #include "track/recognition.h"
 #include "ui/dialog.h"
 #include "ui/dlg/dlg_anime_info.h"
+#include "ui/dlg/dlg_anime_page.h"
+#include "ui/dlg/dlg_main.h"
 #include "ui/ui.h"
 
 namespace track {
@@ -374,6 +376,8 @@ void ProcessMediaPlayerStatus(const recognition::MediaPlayer* media_player) {
       CurrentEpisode.Set(anime::ID_UNKNOWN);
       media_players.set_player_running(false);
       ui::DlgNowPlaying.SetCurrentId(anime::ID_UNKNOWN);
+      if (ui::DlgMain.navigation.GetCurrentPage() == ui::kSidebarItemNowPlaying && !ui::DlgAnimePage.IsOpen())
+        ui::DlgMain.navigation.SetCurrentPage(ui::kSidebarItemHome);  // the unrecognized video was closed
       taiga::timers.timer(taiga::kTimerMedia)->Reset();
     }
   }

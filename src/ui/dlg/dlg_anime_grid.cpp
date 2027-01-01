@@ -21,6 +21,7 @@
 #include "ui/dlg/dlg_anime_grid.h"
 
 #include <windowsx.h>
+#include <uxtheme.h>
 
 #include <algorithm>
 
@@ -63,6 +64,7 @@ void AnimeGrid::Create(HWND parent) {
   ::RegisterClassW(&wc);
   view_ = ::CreateWindowExW(0, kViewClass, L"", WS_CHILD | WS_VSCROLL | WS_CLIPSIBLINGS, 0, 0, 10, 10, parent, nullptr,
                             ::GetModuleHandleW(nullptr), nullptr);
+  if (ui::dark::Enabled()) ::SetWindowTheme(view_, L"DarkMode_Explorer", nullptr);  // dark scrollbar
   toggle_ = ::CreateWindowExW(0, kToggleClass, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 10, 10, parent, nullptr,
                               ::GetModuleHandleW(nullptr), nullptr);
   const int dpi = ::GetDeviceCaps(::GetDC(nullptr), LOGPIXELSY);
@@ -300,10 +302,41 @@ LRESULT AnimeGrid::ViewProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
           ::InvalidateRect(hwnd, nullptr, FALSE);
           if (hit.kind == Hit::Play) track::PlayNextEpisode(hit.id);
           else if (message == WM_LBUTTONDBLCLK) DlgAnimePage.Open(hit.id);
+          else {
+            press_id_ = hit.id;
+            press_ = POINT{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+            ::SetCapture(hwnd);
+          }
           return 0;
         }
       return 0;
     }
+    case WM_MOUSEMOVE: {
+      if (press_id_ <= 0) break;
+      const POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+      if (!dragging_ && (std::abs(pt.x - press_.x) > ::GetSystemMetrics(SM_CXDRAG) ||
+                         std::abs(pt.y - press_.y) > ::GetSystemMetrics(SM_CYDRAG)))
+        dragging_ = true;
+      if (dragging_)  // cards can be dropped on the tabs above the grid
+        ::SetCursor(::LoadCursor(nullptr, DlgAnimeList.HighlightDropTab(true) >= 0 ? IDC_HAND : IDC_NO));
+      return 0;
+    }
+    case WM_LBUTTONUP: {
+      const int id = press_id_;
+      const bool dropped = dragging_;
+      if (::GetCapture() == hwnd) ::ReleaseCapture();  // clears the drag state (WM_CAPTURECHANGED)
+      if (dropped && id > 0) {
+        const int target = DlgAnimeList.HighlightDropTab(true);
+        DlgAnimeList.HighlightDropTab(false);
+        DlgAnimeList.DropOnTab(target, std::vector<int>{id});
+      }
+      return 0;
+    }
+    case WM_CAPTURECHANGED:
+      if (dragging_) DlgAnimeList.HighlightDropTab(false);
+      dragging_ = false;
+      press_id_ = 0;
+      return 0;
     case WM_RBUTTONUP: {
       const POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam) + scroll_};
       for (const auto& hit : hits_)
@@ -318,6 +351,7 @@ LRESULT AnimeGrid::ViewProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
       return 0;
     }
     case WM_KEYDOWN:
+      if (wparam == VK_ESCAPE && ::GetCapture() == hwnd) ::ReleaseCapture();
       if (wparam == VK_RETURN && selected_ > 0) DlgAnimePage.Open(selected_);
       return 0;
     case WM_SETCURSOR: {

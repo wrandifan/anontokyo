@@ -21,11 +21,13 @@
 
 #include <windows.h>
 #include <commctrl.h>
+#include <uxtheme.h>
 
 #include <algorithm>
 #include <vector>
 
 #include "base/gfx.h"
+#include "ui/dark_mode.h"
 #include "ui/dlg/dlg_main.h"
 
 namespace ui {
@@ -42,13 +44,50 @@ std::vector<Row> rows;
 HWND panel = nullptr;
 bool registered = false;
 
+constexpr UINT_PTR kOwnerSubclass = 0x7A51;
+
 LRESULT CALLBACK PanelProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+  if (message == WM_NCDESTROY && hwnd == panel) {  // also when it goes down with the main window
+    panel = nullptr;
+    for (auto& row : rows) row.label = row.bar = nullptr;
+  }
   return ::DefWindowProcW(hwnd, message, wparam, lparam);
+}
+
+// Keeps the panel at the bottom right of the main window; hidden while that is minimized or hidden
+void Position(UINT extra_flags) {
+  if (!panel) return;
+  const HWND owner = DlgMain.GetWindowHandle();
+  if (!::IsWindowVisible(owner) || ::IsIconic(owner)) {
+    ::ShowWindow(panel, SW_HIDE);
+    return;
+  }
+  const int width = ScaleX(380), height = static_cast<int>(rows.size()) * ScaleY(34) + ScaleX(8);
+  RECT rc{};
+  ::GetWindowRect(owner, &rc);
+  int x = rc.right - width - ScaleX(24), y = rc.bottom - height - ScaleY(48);
+  MONITORINFO monitor{sizeof(monitor)};
+  if (::GetMonitorInfoW(::MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &monitor)) {
+    const RECT& work = monitor.rcWork;
+    x = std::max(static_cast<int>(work.left), std::min(x, static_cast<int>(work.right) - width));
+    y = std::max(static_cast<int>(work.top), std::min(y, static_cast<int>(work.bottom) - height));
+  }
+  ::SetWindowPos(panel, HWND_TOP, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW | extra_flags);
+}
+
+LRESULT CALLBACK OwnerProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR, DWORD_PTR) {
+  const LRESULT result = ::DefSubclassProc(hwnd, message, wparam, lparam);
+  if (message == WM_WINDOWPOSCHANGED) Position(SWP_NOZORDER);
+  if (message == WM_NCDESTROY) ::RemoveWindowSubclass(hwnd, OwnerProc, kOwnerSubclass);
+  return result;
 }
 
 void Layout() {
   if (rows.empty()) {
-    if (panel) ::DestroyWindow(panel);
+    if (panel) {
+      ::RemoveWindowSubclass(DlgMain.GetWindowHandle(), OwnerProc, kOwnerSubclass);
+      ::DestroyWindow(panel);
+    }
     panel = nullptr;
     return;
   }
@@ -66,13 +105,10 @@ void Layout() {
     }
     panel = ::CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"AnontokyoTasks", L"",
                               WS_POPUP | WS_BORDER, 0, 0, 10, 10, owner, nullptr, ::GetModuleHandleW(nullptr), nullptr);
+    ::SetWindowSubclass(owner, OwnerProc, kOwnerSubclass, 0);
   }
   const int pad = ScaleX(8), width = ScaleX(380), row_height = ScaleY(34);
-  const int height = static_cast<int>(rows.size()) * row_height + pad;
-  RECT rc{};
-  ::GetWindowRect(owner, &rc);
-  const int x = rc.right - width - ScaleX(24), y = rc.bottom - height - ScaleY(48);
-  ::SetWindowPos(panel, HWND_TOP, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+  Position(0);
 
   const auto font = ::GetStockObject(DEFAULT_GUI_FONT);
   int top = pad / 2;
@@ -82,6 +118,11 @@ void Layout() {
                                     panel, nullptr, nullptr, nullptr);
       row.bar = ::CreateWindowExW(0, PROGRESS_CLASSW, L"", WS_CHILD | WS_VISIBLE, 0, 0, 0, 0, panel, nullptr, nullptr, nullptr);
       ::SendMessage(row.label, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+      if (dark::Enabled()) {  // the background and text come from the dark mode hook; the bar is ours
+        ::SetWindowTheme(row.bar, L"", L"");
+        ::SendMessage(row.bar, PBM_SETBKCOLOR, 0, dark::Surface());
+        ::SendMessage(row.bar, PBM_SETBARCOLOR, 0, dark::Accent());
+      }
     }
     ::SetWindowPos(row.label, nullptr, pad, top, width - 2 * pad - 2, ScaleY(14), SWP_NOZORDER | SWP_NOACTIVATE);
     ::SetWindowPos(row.bar, nullptr, pad, top + ScaleY(16), width - 2 * pad - 2, ScaleY(12), SWP_NOZORDER | SWP_NOACTIVATE);

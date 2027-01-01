@@ -47,8 +47,23 @@ std::wstring Percent(double score);  // "85%"
 std::wstring RelPath(const fs::path& path, const fs::path& base);
 std::wstring Key(const fs::path& p);  // os.path.normcase equivalent
 
-// Names in a folder in the OS's own order (like os.listdir). Empty on error.
+// Names in a folder in the OS's own order (like os.listdir), without junctions and symlinks. Empty on
+// error: a folder that could not be read completely is remembered for NoteListErrors.
 std::vector<fs::directory_entry> ListDir(const fs::path& dir);
+void ForgetListErrors();
+// Reports (and forgets) the folders ListDir could not read on this thread.
+void NoteListErrors(std::vector<Finding>& findings, std::vector<std::wstring>& console);
+
+// Logs the move, then makes it. false = not moved (a finding says why). A log that cannot be written
+// sets plan.stopped, and nothing further is moved in this run.
+bool LoggedMove(Plan& plan, UndoLog& undo, const fs::path& from, const fs::path& to);
+
+// True when the two paths are the same file and the name needs no case change.
+bool IsSameName(const fs::path& from, const fs::path& to);
+
+// What tells apart equal episode numbers in one show folder: the season (the folder's own when the
+// file names none) and markers such as OVA, SP or "Part 2" that the folder's name does not have.
+std::pair<int, std::wstring> SeasonAndKind(const std::wstring& file, const fs::path& folder);
 
 struct WalkEntry {
   fs::path root;

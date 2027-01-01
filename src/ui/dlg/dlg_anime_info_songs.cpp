@@ -163,6 +163,10 @@ void PageSongsInfo::OpenSelected(bool video) {
     SetDlgItemText(IDC_STATIC_SONGS_STATUS, video ? L"No video file listed for this song." : L"No audio file listed for this song.");
     return;
   }
+  if (!organize::IsSafeSongFile(file)) {
+    SetDlgItemText(IDC_STATIC_SONGS_STATUS, L"The database lists an unusable file name for this song.");
+    return;
+  }
   const auto url = organize::FromUtf8(organize::SongFileUrl(file));
   if (video) {
     // The video goes to whatever player the user has set for this file type (mpv, VLC, ...);

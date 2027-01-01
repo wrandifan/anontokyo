@@ -220,44 +220,8 @@ INT_PTR AnimeListDialog::DialogProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM 
         if (!anime_item)
           break;
 
-        int tab_index = tab.HitTest();
-        if (tab_index > -1) {
-          const auto param = tab.GetItemParam(tab_index);
-          if (param >= kCustomTabParamBase) {
-            // Dropped on a custom list tab: add to that list
-            const auto index = static_cast<size_t>(param - kCustomTabParamBase);
-            if (index < anime::db.custom_lists.size()) {
-              const auto& list_name = anime::db.custom_lists[index];
-              for (const auto& id : anime_ids) {
-                auto item = anime::db.Find(id);
-                if (!item)
-                  continue;
-                if (!item->IsInList())
-                  anime::db.AddToList(id, anime::MyStatus::PlanToWatch);
-                auto lists = item->GetMyCustomLists();
-                if (std::find(lists.begin(), lists.end(), list_name) != lists.end())
-                  continue;
-                lists.push_back(list_name);
-                library::QueueItem queue_item;
-                queue_item.anime_id = id;
-                queue_item.custom_lists = lists;
-                queue_item.mode = library::QueueItemMode::Update;
-                library::queue.Add(queue_item);
-              }
-            }
-            break;
-          }
-          int status = static_cast<int>(param);
-          if (anime_item->IsInList()) {
-            ExecuteCommand(L"EditStatus({})"_format(status), 0,
-                          reinterpret_cast<LPARAM>(&anime_ids));
-          } else {
-            for (const auto& id : anime_ids) {
-              anime::db.AddToList(id, static_cast<anime::MyStatus>(status));
-            }
-          }
+        if (DropOnTab(tab.HitTest(), anime_ids))
           break;
-        }
 
         const auto text = anime::GetPreferredTitle(*anime_item);
 
@@ -1791,6 +1755,55 @@ void AnimeListDialog::RefreshList(std::optional<anime::MyStatus> status,
   listview.RedrawWindow(nullptr, nullptr,
                         RDW_ERASE | RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN);
   UpdateGrid();
+}
+
+// Anime dropped on a tab: a custom list tab adds them to that list (their status stays),
+// a status tab gives them that status. Shared by the list view and the cover grid.
+bool AnimeListDialog::DropOnTab(int tab_index, const std::vector<int>& anime_ids) {
+  if (tab_index < 0) return false;
+  const auto param = tab.GetItemParam(tab_index);
+
+  if (param >= kCustomTabParamBase) {
+    const auto index = static_cast<size_t>(param - kCustomTabParamBase);
+    if (index >= anime::db.custom_lists.size()) return true;
+    const auto& list_name = anime::db.custom_lists[index];
+    for (const auto& id : anime_ids) {
+      auto item = anime::db.Find(id);
+      if (!item) continue;
+      if (!item->IsInList()) anime::db.AddToList(id, anime::MyStatus::PlanToWatch);
+      auto lists = item->GetMyCustomLists();
+      if (std::find(lists.begin(), lists.end(), list_name) != lists.end()) continue;
+      lists.push_back(list_name);
+      library::QueueItem queue_item;
+      queue_item.anime_id = id;
+      queue_item.custom_lists = lists;
+      queue_item.mode = library::QueueItemMode::Update;
+      library::queue.Add(queue_item);
+    }
+    return true;
+  }
+
+  const auto status = static_cast<anime::MyStatus>(static_cast<int>(param));
+  std::vector<int> changed;
+  for (const auto& id : anime_ids) {
+    const auto item = anime::db.Find(id);
+    if (!item) continue;
+    if (!item->IsInList())
+      anime::db.AddToList(id, status);
+    else if (item->GetMyStatus() != status)
+      changed.push_back(id);
+  }
+  if (!changed.empty())
+    ExecuteCommand(L"EditStatus({})"_format(static_cast<int>(status)), 0, reinterpret_cast<LPARAM>(&changed));
+  return true;
+}
+
+// The tab under the mouse, highlighted as the place a drag will land (-1: none)
+int AnimeListDialog::HighlightDropTab(bool dragging) {
+  const int target = dragging ? tab.HitTest() : -1;
+  for (int i = 0; i < tab.GetItemCount(); ++i)
+    TabCtrl_HighlightItem(tab.GetWindowHandle(), i, i == target);
+  return target;
 }
 
 void AnimeListDialog::DismissTooltips() {

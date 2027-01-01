@@ -34,6 +34,10 @@ struct Song {
   std::string audio, video_hq, video_mq;  // file names on animemusicquiz.com, may be empty
 };
 
+// Is this a plain media file name ([A-Za-z0-9._-], .mp3/.webm/.mp4/.ogg/.m4a)? Names come from a
+// community database and end up on a command line, so anything else is rejected.
+bool IsSafeSongFile(const std::string& file);
+
 // Public link for a file name from AnisongDB.
 std::string SongFileUrl(const std::string& file);
 

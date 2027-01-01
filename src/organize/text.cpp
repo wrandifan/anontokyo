@@ -128,8 +128,51 @@ std::wstring SanitizeName(const std::wstring& name) {
   return CollapseSpaces(out);
 }
 
+namespace {
+
+bool IsDeviceName(const std::wstring& name) {
+  static const std::wregex device(L"(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])( *\\.[^ ]*)?", std::regex::icase);
+  return std::regex_match(name, device);
+}
+
+}  // namespace
+
+std::optional<int> ParseNumber(const std::wstring& s) {
+  if (s.empty() || s.size() > 9) return std::nullopt;
+  int value = 0;
+  for (const wchar_t c : s) {
+    if (c < L'0' || c > L'9') return std::nullopt;
+    value = value * 10 + (c - L'0');
+  }
+  return value;
+}
+
+int SeasonNumber(const std::wstring& title, bool loose) {
+  static const std::wregex numbered(
+      L"\\bseason\\s*(\\d{1,2})\\b|\\b(\\d{1,2})(?:st|nd|rd|th)\\s+season\\b|\\bS(\\d{1,2})$", std::regex::icase);
+  static const std::wregex ordinal(L"\\b(second|third|fourth|fifth)\\s+season\\b", std::regex::icase);
+  static const std::wregex roman(L"\\s(II|III|IV|V|VI)(?=$|\\s*:|\\s+Part\\b)");
+  static const std::wregex trailing(L"\\s([2-9])(?=$|\\s*:)");
+  std::wsmatch m;
+  if (std::regex_search(title, m, numbered))
+    for (size_t i = 1; i < m.size(); ++i)
+      if (m[i].matched) return ParseNumber(m[i].str()).value_or(0);
+  if (std::regex_search(title, m, ordinal)) {
+    const auto word = ToLowerAscii(m[1].str());
+    return word == L"second" ? 2 : word == L"third" ? 3 : word == L"fourth" ? 4 : 5;
+  }
+  if (std::regex_search(title, m, roman)) {
+    const auto n = m[1].str();
+    return n == L"II" ? 2 : n == L"III" ? 3 : n == L"IV" ? 4 : n == L"V" ? 5 : 6;
+  }
+  if (loose && std::regex_search(title, m, trailing)) return ParseNumber(m[1].str()).value_or(0);
+  return 0;
+}
+
 std::wstring FolderName(const std::wstring& title, bool strip_dot) {
   auto name = SanitizeName(title);
+  for (auto& c : name)
+    if (c < 32) c = L' ';
   if (name.size() > kMaxNameLength) {
     auto cut = name.substr(0, kMaxNameLength);
     if (cut.find(L' ', 40) != std::wstring::npos) {
@@ -138,7 +181,11 @@ std::wstring FolderName(const std::wstring& title, bool strip_dot) {
     }
     name = StripChars(cut, L" .,;:-~", false, true);
   }
-  return strip_dot ? StripChars(name, L" .", false, true) : name;
+  name = StripChars(name, strip_dot ? L" ." : L" ", false, true);
+  // Never a name Windows cannot create.
+  if (name.empty() || name == L"." || name == L"..") return L"Untitled";
+  if (IsDeviceName(name)) name += L"_";
+  return name;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

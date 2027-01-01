@@ -89,6 +89,7 @@ std::vector<Song> ParseSongs(const json& array) {
   std::vector<Song> songs;
   if (!array.is_array()) return songs;
   for (const auto& s : array) {
+    if (!s.is_object()) continue;
     Song song;
     song.type = FromUtf8(Str(s, "songType"));
     song.name = FromUtf8(Str(s, "songName"));
@@ -96,15 +97,34 @@ std::vector<Song> ParseSongs(const json& array) {
     song.composer = FromUtf8(Str(s, "songComposer"));
     song.arranger = FromUtf8(Str(s, "songArranger"));
     if (s.contains("songDifficulty") && s["songDifficulty"].is_number()) song.difficulty = s["songDifficulty"].get<double>();
-    song.audio = Str(s, "audio");
-    song.video_hq = Str(s, "HQ");
-    song.video_mq = Str(s, "MQ");
+    const auto file = [&s](const char* key) {
+      auto name = Str(s, key);
+      return IsSafeSongFile(name) ? name : std::string();
+    };
+    song.audio = file("audio");
+    song.video_hq = file("HQ");
+    song.video_mq = file("MQ");
     if (!song.name.empty()) songs.push_back(std::move(song));
   }
   return songs;
 }
 
 }  // namespace
+
+bool IsSafeSongFile(const std::string& file) {
+  for (const char c : file) {
+    const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                    c == '.' || c == '_' || c == '-';
+    if (!ok) return false;
+  }
+  const auto dot = file.find_last_of('.');
+  if (dot == std::string::npos || dot == 0) return false;
+  auto extension = file.substr(dot);
+  for (auto& c : extension)
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+  return extension == ".mp3" || extension == ".webm" || extension == ".mp4" || extension == ".ogg" ||
+         extension == ".m4a";
+}
 
 std::string SongFileUrl(const std::string& file) {
   return "https://nawdist.animemusicquiz.com/" + file;
@@ -120,7 +140,8 @@ std::optional<std::vector<Song>> FetchSongs(int anilist_id, const fs::path& cach
   if (!force && fs::exists(cache_file, ec)) {
     std::ifstream in(cache_file, std::ios::binary);
     const auto cached = json::parse(in, nullptr, false);
-    if (cached.is_object() && cached.value("fetched", 0LL) + kCacheSeconds > now)
+    if (cached.is_object() && cached.contains("fetched") && cached["fetched"].is_number_integer() &&
+        cached["fetched"].get<long long>() > now - kCacheSeconds)
       return ParseSongs(cached.value("songs", json::array()));
   }
 

@@ -70,6 +70,7 @@ private:
   void Reload();
   void Paint(HDC hdc, const RECT& client);
   void UpdateScrollbar(int client_height);
+  void ScrollTo(int position);
   void OnContextMenu(POINT client_pt);
   void Activate(const Hit& hit, bool double_click);
   std::filesystem::path PathOf(const Entry& entry) const;

@@ -101,6 +101,8 @@ public:
   bool IsGridMode() const { return grid_mode_; }
   void SelectAnimeId(int anime_id);  // selects that row of the list (menu commands act on the selection)
   void UpdateGrid();
+  bool DropOnTab(int tab_index, const std::vector<int>& anime_ids);
+  int HighlightDropTab(bool dragging);
   void DismissTooltips();  // hides the list's hover tips (they float above anything drawn over the list)
 
 public:

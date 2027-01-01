@@ -42,10 +42,13 @@ bool ParseRange(const std::wstring& text, int* start, std::optional<int>* end) {
   static const std::wregex range(L"(\\d+)(?:-(\\d+|\\?))?");
   std::wsmatch m;
   if (!std::regex_match(text, m, range)) return false;
-  *start = std::stoi(m[1].str());
+  const auto first = ParseNumber(m[1].str());
+  if (!first) return false;
+  *start = *first;
   if (!m[2].matched) *end = *start;
   else if (m[2].str() == L"?") *end = std::nullopt;
-  else *end = std::stoi(m[2].str());
+  else if (const auto last = ParseNumber(m[2].str())) *end = *last;
+  else return false;
   return true;
 }
 
@@ -72,8 +75,11 @@ Relations Relations::Parse(const std::wstring& text) {
     if (!ParseRange(m[4].str(), &src_start, &src_end)) continue;
     if (!ParseRange(m[8].str(), &dst_start, &dst_end)) continue;
 
-    const Rule rule{src_start, src_end, std::stoi(dst_id), dst_start};
-    relations.rules_[std::stoi(src_id)].push_back(rule);
+    const auto src = ParseNumber(src_id), dst = ParseNumber(dst_id);
+    if (!src || !dst) continue;
+
+    const Rule rule{src_start, src_end, *dst, dst_start};
+    relations.rules_[*src].push_back(rule);
     ++relations.count_;
     if (m[9].length()) {  // "!": same numbering also valid written against the destination
       relations.rules_[rule.dst_id].push_back(rule);

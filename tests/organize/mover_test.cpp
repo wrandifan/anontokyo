@@ -71,7 +71,7 @@ TEST_CASE("PlanMoves: statuses") {
   const auto plan = PlanMoves({
       {tmp.path / "a.mkv", tmp.path / "dest" / "one.mkv"},  // ready
       {tmp.path / "b.mkv", tmp.path / "dest" / "ONE.mkv"},  // same target, other case
-      {tmp.path / "a.mkv", tmp.path / "A.MKV"},             // same file, other case
+      {tmp.path / "a.mkv", tmp.path / "A.MKV"},             // case-only rename
       {tmp.path / "nope.mkv", tmp.path / "dest" / "x.mkv"},
       {tmp.path / "b.mkv", tmp.path / "taken.mkv"},
   });
@@ -79,7 +79,7 @@ TEST_CASE("PlanMoves: statuses") {
   REQUIRE(plan.size() == 5);
   CHECK(plan[0].status == MoveStatus::Ready);
   CHECK(plan[1].status == MoveStatus::DestinationClaimed);
-  CHECK(plan[2].status == MoveStatus::Unchanged);
+  CHECK(plan[2].status == MoveStatus::Ready);
   CHECK(plan[3].status == MoveStatus::MissingSource);
   CHECK(plan[4].status == MoveStatus::DestinationExists);
 

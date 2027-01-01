@@ -119,7 +119,7 @@ BOOL AboutDialog::OnInitDialog() {
       L"{\\fonttbl"
       L"{\\f0\\fnil\\fcharset0 Segoe UI;}"
       L"}"
-      L"\\fs24\\b " TAIGA_APP_NAME L"\\b0  0.3.0\\line\\fs18 a fork of Taiga " + StrToWstr(taiga::version().to_string()) + L"\\par "
+      L"\\fs24\\b " TAIGA_APP_NAME L"\\b0  0.3.1\\line\\fs18 a fork of Taiga " + StrToWstr(taiga::version().to_string()) + L"\\par "
       L"\\b anontokyo:\\b0\\line "
       L"Library organizer, Japanese subtitles (Hato), airing schedule. Not affiliated with the Taiga project.\\line\\par "
       L"\\b Taiga author:\\b0\\line "

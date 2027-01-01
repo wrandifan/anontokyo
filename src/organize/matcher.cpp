@@ -49,7 +49,21 @@ std::wstring Lower(std::wstring s) {
   return s;
 }
 
+bool IsExactName(const std::wstring& normalized, const Media& media) {
+  std::vector<std::wstring> names{media.romaji, media.english};
+  names.insert(names.end(), media.synonyms.begin(), media.synonyms.end());
+  return std::any_of(names.begin(), names.end(),
+                     [&](const std::wstring& n) { return !n.empty() && NormalizeForMatch(n) == normalized; });
+}
+
 }  // namespace
+
+bool HasSeason(const Media& media, int season) {
+  std::vector<std::wstring> names{media.romaji, media.english};
+  names.insert(names.end(), media.synonyms.begin(), media.synonyms.end());
+  return std::any_of(names.begin(), names.end(),
+                     [&](const std::wstring& n) { return SeasonNumber(n, true) == season; });
+}
 
 std::vector<std::wstring> SearchVariants(const std::wstring& title) {
   std::vector<std::wstring> out;
@@ -110,10 +124,29 @@ MatchOutcome Matcher::Match(const std::wstring& title) {
     return out;
   }
 
-  // First best-scoring candidate (AniList order breaks ties).
+  // First best-scoring candidate (AniList order breaks ties). A guess that names a later season only
+  // accepts a title that names the same one.
+  const int season = SeasonNumber(title);
   const Candidate* best = nullptr;
-  for (const auto& c : *candidates)
+  for (const auto& c : *candidates) {
+    if (season > 1 && !HasSeason(c.media, season)) continue;
     if (!best || c.score > best->score) best = &c;
+  }
+
+  // The long-title prefix rule scores every show that starts with the guess 1.0 (a show and its
+  // sequels): without an exact name, that is not something to pick from.
+  const auto normalized = NormalizeForMatch(title);
+  if (best && best->score >= 1.0 && normalized.size() >= 40) {
+    const Candidate* exact = nullptr;
+    std::set<int> tied;
+    for (const auto& c : *candidates) {
+      if (c.score < 1.0 || (season > 1 && !HasSeason(c.media, season))) continue;
+      tied.insert(c.media.id);
+      if (!exact && IsExactName(normalized, c.media)) exact = &c;
+    }
+    if (exact) best = exact;
+    else if (tied.size() > 1) best = nullptr;
+  }
 
   if (!best || best->score < kAutoAcceptScore) {
     std::stable_sort(candidates->begin(), candidates->end(),

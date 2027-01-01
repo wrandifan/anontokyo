@@ -27,6 +27,7 @@
 #include <regex>
 #include <set>
 #include <sstream>
+#include <tuple>
 
 #include <windows.h>
 
@@ -84,6 +85,7 @@ std::wstring Key(const fs::path& p) { return PathKey(p); }
 
 // Says in the plan's log that files still being downloaded were left alone.
 void NoteInProgress(Plan& plan) {
+  NoteListErrors(plan.findings, plan.console);
   const auto skipped = TakeInProgressFiles();
   if (const auto problem = DelugeLastError(); !problem.empty()) {
     const auto note = L"Deluge could not be checked (" + problem + L"); only the file-age checks were used";
@@ -106,6 +108,7 @@ namespace {
 
 std::atomic<int> g_download_idle_seconds{0};
 thread_local std::vector<std::wstring> t_in_progress;  // names ListDir kept back on this thread
+thread_local std::set<std::wstring> t_list_errors;     // folders ListDir could not read
 
 // Is another program writing to this file right now? (it cannot be opened while denying writers)
 bool IsOpenForWriting(const fs::path& file) {
@@ -131,7 +134,16 @@ namespace detail {
 std::vector<fs::directory_entry> ListDir(const fs::path& dir) {
   std::vector<fs::directory_entry> out;
   std::error_code ec;
-  for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) out.push_back(*it);
+  for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+    std::error_code link_ec;
+    const auto type = it->symlink_status(link_ec).type();  // cached by the listing, no extra lookup
+    if (type == fs::file_type::symlink || type == fs::file_type::junction) continue;
+    out.push_back(*it);
+  }
+  if (ec && ec != std::errc::no_such_file_or_directory) {  // half a listing is worse than none
+    t_list_errors.insert(dir.wstring());
+    return {};
+  }
 
   const int idle = g_download_idle_seconds.load();
   if (idle <= 0 && !DelugeEnabled()) return out;
@@ -166,6 +178,65 @@ std::vector<fs::directory_entry> ListDir(const fs::path& dir) {
   return out;
 }
 
+void ForgetListErrors() { t_list_errors.clear(); }
+
+void NoteListErrors(std::vector<Finding>& findings, std::vector<std::wstring>& console) {
+  for (const auto& dir : t_list_errors) {
+    console.push_back(L"Could not read the folder, skipped: " + dir);
+    findings.push_back({"list-failed", dir, L"could not read this folder; its files were left out", {}});
+  }
+  t_list_errors.clear();
+}
+
+bool LoggedMove(Plan& plan, UndoLog& undo, const fs::path& from, const fs::path& to) {
+  if (plan.stopped) return false;
+  std::wstring error;
+  if (!undo.Append({from, to}, &error)) {
+    plan.stopped = true;
+    plan.console.push_back(error + L" (stopped, nothing further moved)");
+    plan.findings.push_back({"move-failed", from.wstring(), plan.console.back(), {}});
+    return false;
+  }
+  if (MoveFileNoOverwrite(from, to, &error)) return true;
+  plan.findings.push_back({"move-failed", from.wstring(), error, {}});
+  if (!undo.DropLast(&error)) {
+    plan.stopped = true;
+    plan.console.push_back(error + L" (stopped, nothing further moved)");
+  }
+  return false;
+}
+
+bool IsSameName(const fs::path& from, const fs::path& to) {
+  return Key(from) == Key(to) && !IsCaseOnlyRename(from, to);
+}
+
+std::pair<int, std::wstring> SeasonAndKind(const std::wstring& file, const fs::path& folder) {
+  const auto folder_name = folder.filename().wstring();
+  const auto parsed = FillFromFolder(ParseRaw(file), folder.wstring());
+  int season = 0;
+  if (!parsed.seasons.empty()) season = ParseNumber(parsed.seasons[0]).value_or(0);
+  if (!season) season = SeasonNumber(parsed.title);
+  if (!season) season = SeasonNumber(folder_name);
+  if (!season) season = 1;
+
+  static const std::wregex group(L"^\\s*\\[[^\\]]*\\]");
+  static const std::wregex marker(L"\\b(?:(OVA|OAD|ONA|SP|Special)s?\\d*|(Part|Cour)\\s*(\\d+))\\b", std::regex::icase);
+  const auto markers = [](const std::wstring& text) {
+    std::set<std::wstring> out;
+    for (std::wsregex_iterator it(text.begin(), text.end(), marker), end; it != end; ++it) {
+      const auto& m = *it;
+      auto name = ToLowerAscii(m[1].matched ? m[1].str() : m[2].str() + m[3].str());
+      out.insert(name == L"special" ? std::wstring(L"sp") : name);
+    }
+    return out;
+  };
+  const auto in_folder = markers(folder_name);
+  std::wstring kind;
+  for (const auto& m : markers(std::regex_replace(SplitExt(file).first, group, L"")))
+    if (!in_folder.count(m)) kind += (kind.empty() ? L"" : L" ") + m;
+  return {season, kind};
+}
+
 void Walk(const fs::path& base, const Options& options, bool prune,
           const std::function<void(const WalkEntry&)>& visit) {
   std::set<std::wstring> skip;
@@ -174,22 +245,24 @@ void Walk(const fs::path& base, const Options& options, bool prune,
   std::function<void(const fs::path&)> walk = [&](const fs::path& root) {
     WalkEntry entry;
     entry.root = root;
+    const auto kept_back = t_in_progress.size();
+    bool marked = false;
     for (const auto& e : ListDir(root)) {
       std::error_code ec;
-      (e.is_directory(ec) ? entry.dirs : entry.files).push_back(e.path().filename().wstring());
+      const auto name = e.path().filename().wstring();
+      if (ToLowerAscii(name) == kSkipMarker) marked = true;  // seen in the listing: no extra lookups
+      (e.is_directory(ec) ? entry.dirs : entry.files).push_back(name);
     }
     if (prune) {
-      std::error_code ec;
+      if (marked) {  // the prototype skips a marked folder entirely
+        t_in_progress.resize(kept_back);
+        return;
+      }
       auto& dirs = entry.dirs;
       dirs.erase(std::remove_if(dirs.begin(), dirs.end(), [&](const std::wstring& d) {
         return skip.count(ToLowerAscii(d)) || (!d.empty() && d[0] == L'.') || d == L"__pycache__" ||
-               d == kDuplicatesFolder || d == kOriginalsFolder || fs::exists(root / d / kSkipMarker, ec);
+               d == kDuplicatesFolder || d == kOriginalsFolder;
       }), dirs.end());
-      std::error_code ec2;
-      if (fs::exists(root / kSkipMarker, ec2)) {
-        entry.dirs.clear();
-        return;  // the prototype skips a marked folder entirely
-      }
     }
     visit(entry);
     for (const auto& d : entry.dirs) walk(root / d);
@@ -226,13 +299,16 @@ fs::path MediaFolder(const fs::path& root, int year, const std::wstring& season,
 
 MoveSink::Result MoveSink::Move(const fs::path& from, const fs::path& to,
                                 const std::string& reason, const fs::path* logical_from) {
-  if (Key(logical_from ? *logical_from : from) == Key(to)) {
+  const auto& source = logical_from ? *logical_from : from;
+  if (IsSameName(source, to)) {
     ++plan_.counts["unchanged"];
     return Result::Unchanged;
   }
   std::error_code ec;
   const auto key = Key(to);
-  if (claimed_.count(key) || fs::exists(to, ec)) {
+  // A case-only rename finds itself at the destination; anything else there is a conflict.
+  const bool itself = IsCaseOnlyRename(source, to) && fs::equivalent(from, to, ec);
+  if (claimed_.count(key) || (!itself && fs::exists(to, ec))) {
     ++plan_.counts["conflict"];
     plan_.log.push_back(L"[conflict] " + from.wstring() + L"\n      -> " + to.wstring() +
                         L"  (destination already exists / planned; left in place)");
@@ -241,14 +317,7 @@ MoveSink::Result MoveSink::Move(const fs::path& from, const fs::path& to,
     return Result::Conflict;
   }
   claimed_.insert(key);
-  if (undo_) {
-    std::wstring error;
-    if (!undo_->Append({from, to}, &error) || !MoveFileNoOverwrite(from, to, &error)) {
-      if (!error.empty() && undo_->size()) undo_->DropLast();
-      plan_.findings.push_back({"move-failed", from.wstring(), error, {}});
-      return Result::Failed;
-    }
-  }
+  if (undo_ && !LoggedMove(plan_, *undo_, from, to)) return Result::Failed;
   plan_.items.push_back({{from, to}, reason});
   return Result::Done;
 }
@@ -283,18 +352,16 @@ void Review(Plan& plan, const std::wstring& file, const std::wstring& title, con
   plan.findings.push_back(std::move(f));
 }
 
-// _episode_key: (season, episode) of a video, or none.
-std::optional<std::pair<int, int>> EpisodeKey(const std::wstring& filename, const std::wstring& folder) {
-  const auto r = FillFromFolder(ParseRaw(filename), folder);
+// _episode_key: (season, kind, episode) of a video, or none.
+using VideoKey = std::tuple<int, std::wstring, int>;
+
+std::optional<VideoKey> EpisodeKey(const std::wstring& filename, const fs::path& folder) {
+  const auto r = FillFromFolder(ParseRaw(filename), folder.wstring());
   if (r.episodes.size() != 1) return std::nullopt;
-  const auto& ep = r.episodes[0];
-  if (ep.empty() || !std::all_of(ep.begin(), ep.end(), [](wchar_t c) { return c >= L'0' && c <= L'9'; }))
-    return std::nullopt;
-  int season = 1;
-  if (!r.seasons.empty() && !r.seasons[0].empty() &&
-      std::all_of(r.seasons[0].begin(), r.seasons[0].end(), [](wchar_t c) { return c >= L'0' && c <= L'9'; }))
-    season = std::stoi(r.seasons[0]);
-  return std::make_pair(season, std::stoi(ep));
+  const auto episode = ParseNumber(r.episodes[0]);
+  if (!episode) return std::nullopt;
+  const auto [season, kind] = SeasonAndKind(filename, folder);
+  return VideoKey{season, kind, *episode};
 }
 
 void ReportDuplicates(Plan& plan, const std::vector<std::pair<fs::path, std::set<std::wstring>>>& touched,
@@ -305,13 +372,13 @@ void ReportDuplicates(Plan& plan, const std::vector<std::pair<fs::path, std::set
     auto names = planned;
     for (const auto& e : ListDir(folder))
       if (IsVideoExt(SplitExt(e.path().filename().wstring()).second)) names.insert(e.path().filename().wstring());
-    std::map<std::pair<int, int>, std::vector<std::wstring>> by_ep;
+    std::map<VideoKey, std::vector<std::wstring>> by_ep;
     for (const auto& name : names)
-      if (const auto key = EpisodeKey(name, folder.wstring())) by_ep[*key].push_back(name);
+      if (const auto key = EpisodeKey(name, folder)) by_ep[*key].push_back(name);
     for (auto& [key, files] : by_ep) {
       if (files.size() < 2) continue;
       std::sort(files.begin(), files.end());
-      groups.push_back({folder, key.first, key.second, files});
+      groups.push_back({folder, std::get<0>(key), std::get<2>(key), files});
     }
   }
 
@@ -343,6 +410,8 @@ void ReportDuplicates(Plan& plan, const std::vector<std::pair<fs::path, std::set
 
 Plan PlanOrganize(const Options& options, Matcher& matcher, const Relations& relations) {
   TakeInProgressFiles();  // start counting from here
+  ForgetListErrors();
+  if (options.undo) ForgetMovedSources();
   Plan plan;
   MoveSink sink(plan, options.undo);
   const auto& root = options.root;
@@ -359,8 +428,11 @@ Plan PlanOrganize(const Options& options, Matcher& matcher, const Relations& rel
     return !IsSubtitleExt(SplitExt(a.second).second) && IsSubtitleExt(SplitExt(b.second).second);
   });
 
+  // Subtitles only follow a video that really moved. Keys are a stem, or folder + stem.
   std::map<std::wstring, fs::path> moved_videos;
   std::map<std::wstring, std::wstring> renamed_stems;
+  std::map<std::wstring, int> unmoved_here;  // by folder + stem
+  std::set<std::wstring> seen_stems;
   std::vector<std::pair<fs::path, std::set<std::wstring>>> touched;
   std::vector<std::pair<fs::path, fs::path>> clashes;
 
@@ -369,21 +441,30 @@ Plan PlanOrganize(const Options& options, Matcher& matcher, const Relations& rel
     const auto ext = SplitExt(file).second;
     const bool is_sub = IsSubtitleExt(ext);
     if (!IsVideoExt(ext) && !is_sub) continue;
-    std::error_code ec;
-    if (!fs::is_regular_file(file_path, ec)) continue;
     if (IsAlreadyOrganized(dir, root)) {
       Say(plan, L"Already organized path, skipping: " + file);
       continue;
     }
+    std::error_code ec;
+    if (!fs::is_regular_file(file_path, ec)) continue;
 
     const auto stem = VideoStem(file);
+    const auto here = Key(dir / stem);
+    if (!is_sub) {
+      ++unmoved_here[here];
+      seen_stems.insert(stem);
+    } else if (unmoved_here[here] > 0 || (seen_stems.count(stem) && !moved_videos.count(stem))) {
+      Say(plan, L"Video not moved, subtitle stays with it: " + file);
+      continue;
+    }
     std::optional<std::wstring> new_title;
     std::optional<int> new_episode;
     const bool extra = !is_sub && IsExtra(file);
     fs::path dest_folder;
     std::optional<std::wstring> forced_name;  // set by the movie/OVA rule
 
-    const auto in_moved = moved_videos.find(stem);
+    auto in_moved = moved_videos.find(here);
+    if (in_moved == moved_videos.end()) in_moved = moved_videos.find(stem);
     const auto in_index = video_index.find(stem);
     if (is_sub && in_moved != moved_videos.end()) {
       dest_folder = in_moved->second;
@@ -442,7 +523,7 @@ Plan PlanOrganize(const Options& options, Matcher& matcher, const Relations& rel
         if (extra && !identified) continue;
         if (!identified) {
           Say(plan, L"\u26A0\uFE0F AniList lookup failed for '" + guess + L"', using fallback");
-          dest_folder = root / L"Unknown" / SanitizeName(guess);
+          dest_folder = root / L"Unknown" / FolderName(guess);
         } else {
           dest_folder = MediaFolder(root, *entry.year, *entry.season, *entry.title);
         }
@@ -450,17 +531,15 @@ Plan PlanOrganize(const Options& options, Matcher& matcher, const Relations& rel
       }
     }
 
-    if (!is_sub) moved_videos[stem] = dest_folder;
-
     std::wstring dest_name = file;
     if (forced_name) {
       dest_name = *forced_name;
-      renamed_stems[stem] = SplitExt(dest_name).first;
     } else if (!is_sub && !extra) {
       dest_name = BuildNewName(file, new_title, new_episode, dir.wstring());
-      renamed_stems[stem] = SplitExt(dest_name).first;
-    } else if (renamed_stems.count(stem)) {
-      dest_name = renamed_stems[stem] + file.substr(stem.size());
+    } else if (const auto own = renamed_stems.find(here); own != renamed_stems.end()) {
+      dest_name = own->second + file.substr(stem.size());
+    } else if (const auto any = renamed_stems.find(stem); any != renamed_stems.end()) {
+      dest_name = any->second + file.substr(stem.size());
     }
     const auto dest_path = dest_folder / dest_name;
 
@@ -477,7 +556,12 @@ Plan PlanOrganize(const Options& options, Matcher& matcher, const Relations& rel
       else t->second.insert(dest_name);
     }
     const auto result = sink.Move(file_path, dest_path, "move");
-    if (result == MoveSink::Result::Done || result == MoveSink::Result::Failed)
+    if (!is_sub && (result == MoveSink::Result::Done || result == MoveSink::Result::Unchanged)) {
+      --unmoved_here[here];
+      moved_videos[here] = moved_videos[stem] = dest_folder;
+      if (!extra) renamed_stems[here] = renamed_stems[stem] = SplitExt(dest_name).first;
+    }
+    if (result == MoveSink::Result::Done || (result == MoveSink::Result::Failed && !plan.stopped))
       Say(plan, std::wstring(options.undo ? L"Moving: " : L"[dry run] Would move: ") + file + L" \u2192 " + dest_path.wstring());
   }
   ReportDuplicates(plan, touched, clashes);

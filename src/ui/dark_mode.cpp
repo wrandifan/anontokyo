@@ -26,6 +26,8 @@
 
 #include <string>
 
+#include "base/gfx.h"
+
 #pragma comment(lib, "dwmapi.lib")
 #pragma comment(lib, "uxtheme.lib")
 #pragma comment(lib, "comctl32.lib")
@@ -39,6 +41,8 @@ bool g_enabled = false;
 HHOOK g_hook = nullptr;
 HBRUSH g_background_brush = nullptr;
 HBRUSH g_surface_brush = nullptr;
+COLORREF g_accent = 0;
+ULONGLONG g_accent_read = 0;  // GetTickCount64; 0 = read again
 
 constexpr COLORREF kBackground = RGB(32, 32, 32);
 constexpr COLORREF kSurface = RGB(43, 43, 43);
@@ -159,21 +163,22 @@ LRESULT CALLBACK HeaderProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         item.pszText = text;
         item.cchTextMax = 256;
         Header_GetItem(hwnd, i, &item);
-        ::MoveToEx(hdc, rc.right - 1, rc.top + 3, nullptr);
-        ::LineTo(hdc, rc.right - 1, rc.bottom - 3);
+        ::MoveToEx(hdc, rc.right - 1, rc.top + ScaleY(3), nullptr);
+        ::LineTo(hdc, rc.right - 1, rc.bottom - ScaleY(3));
         RECT tr = rc;
-        tr.left += 6;
-        tr.right -= 6;
+        tr.left += ScaleX(6);
+        tr.right -= ScaleX(6);
         if (item.fmt & (HDF_SORTUP | HDF_SORTDOWN)) {  // small triangle at the right edge
-          const int cx = rc.right - 12, cy = (rc.top + rc.bottom) / 2;
+          const int cx = rc.right - ScaleX(12), cy = (rc.top + rc.bottom) / 2;
           const bool up = (item.fmt & HDF_SORTUP) != 0;
-          POINT tri[3] = {{cx - 4, cy + (up ? 2 : -2)}, {cx + 4, cy + (up ? 2 : -2)}, {cx, cy + (up ? -3 : 3)}};
+          const int base_y = cy + (up ? ScaleY(2) : -ScaleY(2));
+          POINT tri[3] = {{cx - ScaleX(4), base_y}, {cx + ScaleX(4), base_y}, {cx, cy + (up ? -ScaleY(3) : ScaleY(3))}};
           const HBRUSH b = ::CreateSolidBrush(kDimText);
           const HGDIOBJ ob = ::SelectObject(hdc, b);
           ::Polygon(hdc, tri, 3);
           ::SelectObject(hdc, ob);
           ::DeleteObject(b);
-          tr.right -= 14;
+          tr.right -= ScaleX(14);
         }
         UINT flags = DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
         const int align = item.fmt & HDF_JUSTIFYMASK;
@@ -369,6 +374,10 @@ LRESULT CALLBACK HookProc(int code, WPARAM wparam, LPARAM lparam) {
   if (code == HC_ACTION) {
     const auto* msg = reinterpret_cast<CWPRETSTRUCT*>(lparam);
     switch (msg->message) {
+      case WM_SETTINGCHANGE:
+      case WM_DWMCOLORIZATIONCOLORCHANGED:
+        g_accent_read = 0;
+        break;
       case WM_CREATE:
         ThemeControl(msg->hwnd);
         // top-level windows and windows that hold controls (not the standard control classes)
@@ -422,11 +431,24 @@ COLORREF Text() { return kText; }
 COLORREF DimText() { return kDimText; }
 
 COLORREF Accent() {
+  // Read at most every few seconds: this is called while painting. The hook (dark mode only) makes a
+  // change show at once.
+  const ULONGLONG now = ::GetTickCount64();
+  if (g_accent_read && now - g_accent_read < 5000) return g_accent;
+  g_accent_read = now;
   DWORD value = 0, size = sizeof(value);
   if (::RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\DWM", L"AccentColor", RRF_RT_REG_DWORD, nullptr, &value,
                      &size) == ERROR_SUCCESS)
-    return RGB(value & 0xFF, (value >> 8) & 0xFF, (value >> 16) & 0xFF);  // stored as AABBGGRR
-  return RGB(0, 120, 215);
+    g_accent = RGB(value & 0xFF, (value >> 8) & 0xFF, (value >> 16) & 0xFF);  // stored as AABBGGRR
+  else
+    g_accent = RGB(0, 120, 215);
+  return g_accent;
+}
+
+COLORREF AccentText() {
+  const COLORREF accent = Accent();
+  const int luminance = (GetRValue(accent) * 299 + GetGValue(accent) * 587 + GetBValue(accent) * 114) / 1000;
+  return luminance > 150 ? RGB(0, 0, 0) : RGB(255, 255, 255);
 }
 
 COLORREF Adapt(COLORREF light) {

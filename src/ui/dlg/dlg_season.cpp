@@ -233,6 +233,17 @@ LRESULT SeasonDialog::OnNotify(int idCtrl, LPNMHDR pnmh) {
   return 0;
 }
 
+void SeasonDialog::DismissTooltips() {
+  if (!IsWindow()) return;
+  if (const HWND tip = ListView_GetToolTips(list_.GetWindowHandle())) {
+    ::SendMessageW(tip, TTM_POP, 0, 0);
+    ::ShowWindow(tip, SW_HIDE);
+  }
+  ::SendMessageW(tooltips_.GetWindowHandle(), TTM_POP, 0, 0);
+  ::ShowWindow(tooltips_.GetWindowHandle(), SW_HIDE);
+  ::SendMessageW(list_.GetWindowHandle(), WM_MOUSELEAVE, 0, 0);
+}
+
 void SeasonDialog::OnSize(UINT uMsg, UINT nType, SIZE size) {
   switch (uMsg) {
     case WM_SIZE: {
@@ -868,8 +879,7 @@ void SeasonDialog::SetViewMode(int mode) {
   win::Dc hdc = list_.GetDC();
   hdc.AttachFont(list_.GetFont());
   const int text_height = GetTextHeight(hdc.Get());
-  hdc.DetachFont();
-  hdc.DetachDc();
+  hdc.DetachFont();  // the Dc releases itself when it goes out of scope
 
   SIZE size;
   size.cy =

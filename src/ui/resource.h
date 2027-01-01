@@ -19,6 +19,7 @@
 #pragma once
 
 #include <map>
+#include <string>
 #include <vector>
 
 #include "base/gfx.h"
@@ -44,7 +45,14 @@ public:
   base::Image* GetImage(const int anime_id);
 
 private:
+  // Downloads already asked for, so a missing picture is not read and requested on every repaint
+  struct Request {
+    std::wstring url;
+    unsigned long long time = 0;  // GetTickCount64
+  };
+
   std::map<int, base::Image> items_;
+  std::map<int, Request> requests_;
 };
 
 inline ImageDatabase image_db;

@@ -44,6 +44,7 @@ enum SeasonViewAs {
 
 class SeasonDialog : public win::Dialog {
 public:
+  void DismissTooltips();  // hover popups float above anything drawn over the list
   SeasonDialog();
   ~SeasonDialog() {}
 

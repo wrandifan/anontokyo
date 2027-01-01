@@ -24,6 +24,7 @@
 #include <map>
 #include <regex>
 #include <set>
+#include <tuple>
 
 #include "organize/internal.h"
 #include "organize/parse.h"
@@ -94,8 +95,10 @@ struct FixContext {
     if (cached != same_cache.end()) return cached->second;
 
     const bool folder_is_later = HasSeasonWords(folder_best->romaji) || HasSeasonWords(folder_best->english);
+    const int folder_season = SeasonNumber(folder_best->romaji);
+    const bool other_season = season_num > 1 && folder_season > 1 && folder_season != season_num;
     bool same;
-    if ((season_num <= 1 || folder_is_later) && Similarity(title, *folder_best) >= kSameShowShortcut) {
+    if ((season_num <= 1 || folder_is_later) && !other_season && Similarity(title, *folder_best) >= kSameShowShortcut) {
       same = true;
     } else {
       const auto candidates = matcher.SearchWithFallback(title);
@@ -103,7 +106,8 @@ struct FixContext {
       if (candidates)
         for (const auto& c : *candidates)
           if (!top || c.score > top->score) top = &c;
-      same = top && top->media.id == folder_best->id;
+      same = top && top->media.id == folder_best->id &&
+             (season_num <= 1 || (folder_is_later && !other_season) || HasSeason(top->media, season_num));
     }
     return same_cache[key] = same;
   }
@@ -152,13 +156,14 @@ void ProcessFolder(FixContext& c, const fs::path& files_root, const fs::path& cu
         ++c.plan.counts["left"];
         continue;
       }
-      stem_map[SplitExt(f).first] = {movie->folder, SplitExt(movie->name).first};
       const auto src = files_root / f;
       const auto dest = movie->folder / movie->name;
       const auto logical = c.Logical(src);
-      if (Key(logical) == Key(dest)) {
+      if (IsSameName(logical, dest)) {
         ++c.plan.counts["unchanged"];
+        stem_map[SplitExt(f).first] = {movie->folder, SplitExt(movie->name).first};
       } else if (c.sink.Move(src, dest, "move", &logical) == MoveSink::Result::Done) {
+        stem_map[SplitExt(f).first] = {movie->folder, SplitExt(movie->name).first};
         ++c.plan.counts["move"];
         c.Log(L"move", f + L"\n      -> " + movie->name + L"  => " + RelPath(movie->folder, root));
       }
@@ -216,15 +221,16 @@ void ProcessFolder(FixContext& c, const fs::path& files_root, const fs::path& cu
     }
 
     const auto new_name = BuildNewName(f, new_title, new_ep, files_root.wstring());
-    stem_map[SplitExt(f).first] = {dest_folder, SplitExt(new_name).first};
     const auto src = files_root / f;
     const auto dest = dest_folder / new_name;
     const auto logical = c.Logical(src);
-    if (Key(logical) == Key(dest)) {
+    if (IsSameName(logical, dest)) {
       ++c.plan.counts["unchanged"];
+      stem_map[SplitExt(f).first] = {dest_folder, SplitExt(new_name).first};
       continue;
     }
     if (c.sink.Move(src, dest, reason, &logical) == MoveSink::Result::Done) {
+      stem_map[SplitExt(f).first] = {dest_folder, SplitExt(new_name).first};
       ++c.plan.counts[reason];
       const auto where = reason == "rename" ? std::wstring() : L"  => " + RelPath(dest_folder, root);
       c.Log(std::wstring(reason.begin(), reason.end()), f + L"\n      -> " + new_name + where);
@@ -238,7 +244,7 @@ void ProcessFolder(FixContext& c, const fs::path& files_root, const fs::path& cu
     const auto dest = it->second.first / (it->second.second + f.substr(stem.size()));
     const auto src = files_root / f;
     const auto logical = c.Logical(src);
-    if (Key(logical) != Key(dest)) c.sink.Move(src, dest, "rename", &logical);
+    if (!IsSameName(logical, dest)) c.sink.Move(src, dest, "rename", &logical);
   }
 }
 
@@ -247,6 +253,8 @@ void ProcessFolder(FixContext& c, const fs::path& files_root, const fs::path& cu
 Plan PlanFix(const Options& options, Matcher& matcher, ICatalog& folder_lookup,
              const Relations& relations) {
   TakeInProgressFiles();
+  ForgetListErrors();
+  if (options.undo) ForgetMovedSources();
   Plan plan;
   for (const char* k : {"extra", "folder", "rename", "move", "unknown", "conflict", "unchanged", "left"})
     plan.counts[k] = 0;
@@ -269,9 +277,10 @@ Plan PlanFix(const Options& options, Matcher& matcher, ICatalog& folder_lookup,
     if (best) {
       const auto romaji = best->BestTitle();
       const auto wanted = show.path.parent_path() / FolderName(romaji);
-      if (Key(wanted) != Key(show.path)) {
+      if (!IsSameName(show.path, wanted)) {
         std::error_code ec;
-        if (fs::exists(wanted, ec)) {
+        const bool itself = IsCaseOnlyRename(show.path, wanted) && fs::equivalent(show.path, wanted, ec);
+        if (!itself && fs::exists(wanted, ec)) {
           ++plan.counts["conflict"];
           c.Log(L"conflict", L"folder " + show.name + L"\n      -> " + wanted.filename().wstring() +
                                  L"  (a folder with that name already exists; left as is - merge by hand)");
@@ -286,13 +295,10 @@ Plan PlanFix(const Options& options, Matcher& matcher, ICatalog& folder_lookup,
     }
     auto actual_path = show.path;
     if (options.undo && target_path != show.path) {
-      std::wstring error;
-      if (options.undo->Append({show.path, target_path}, &error) &&
-          MoveFileNoOverwrite(show.path, target_path, &error)) {
+      if (LoggedMove(plan, *options.undo, show.path, target_path)) {
         plan.items.push_back({{show.path, target_path}, "folder"});
         actual_path = target_path;
       } else {
-        plan.findings.push_back({"move-failed", show.path.wstring(), error, {}});
         continue;
       }
     } else if (target_path != show.path) {
@@ -338,6 +344,8 @@ Plan PlanFix(const Options& options, Matcher& matcher, ICatalog& folder_lookup,
 
 Plan PlanDedupe(const Options& options) {
   TakeInProgressFiles();
+  ForgetListErrors();
+  if (options.undo) ForgetMovedSources();
   Plan plan;
   const auto& base = options.root;
   const bool apply = options.undo != nullptr;
@@ -350,10 +358,21 @@ Plan PlanDedupe(const Options& options) {
   };
 
   struct Copy { std::wstring name, group; int version; fs::file_time_type mtime; };
+  // The same number in another season, or an OVA / special, is a different episode.
+  using Slot = std::tuple<int, std::wstring, int>;  // season, kind, episode
+  const auto slot_of = [](const std::wstring& name, const fs::path& folder, int episode) {
+    const auto [season, kind] = SeasonAndKind(name, folder);
+    return Slot{season, kind, episode};
+  };
+  const auto slot_label = [](const Slot& slot) {
+    const auto& [season, kind, episode] = slot;
+    return (season > 1 ? L"S" + Num2(season) : std::wstring()) + L"E" + Num2(episode) +
+           (kind.empty() ? std::wstring() : L" (" + kind + L")");
+  };
 
   for (const auto& show : ListShows(base)) {
     const auto& folder = show.path;
-    std::map<int, std::vector<Copy>> by_ep;
+    std::map<Slot, std::vector<Copy>> by_ep;
     for (const auto& e : ListDir(folder)) {  // top level only; Duplicates\ is a subfolder
       std::error_code ec;
       const auto name = e.path().filename().wstring();
@@ -361,9 +380,8 @@ Plan PlanDedupe(const Options& options) {
       const auto parsed = ParseFilename(name, folder.wstring());
       if (!parsed.episode || !*parsed.episode) continue;
       const auto raw = ParseRaw(name);
-      const auto version = !raw.version.empty() && std::all_of(raw.version.begin(), raw.version.end(), [](wchar_t ch) { return ch >= L'0' && ch <= L'9'; })
-                               ? std::stoi(raw.version) : 1;
-      by_ep[*parsed.episode].push_back({name, ToLowerAscii(Strip(raw.group)), version, e.last_write_time(ec)});
+      const auto version = ParseNumber(raw.version).value_or(1);
+      by_ep[slot_of(name, folder, *parsed.episode)].push_back({name, ToLowerAscii(Strip(raw.group)), version, e.last_write_time(ec)});
     }
 
     // A group is a "batch" in this folder when >= 3 of its videos were written within 30 minutes of
@@ -407,30 +425,33 @@ Plan PlanDedupe(const Options& options) {
           if (!e.is_regular_file(dec) || !IsVideoExt(SplitExt(name).second) || IsExtra(name)) continue;
           const auto parsed = ParseFilename(name, folder.wstring());
           if (!parsed.episode || !*parsed.episode) continue;
-          const auto it = by_ep.find(*parsed.episode);
+          const auto it = by_ep.find(slot_of(name, folder, *parsed.episode));
           if (it == by_ep.end()) continue;
           const auto parked_group = ToLowerAscii(Strip(ParseRaw(name).group));
           if (!batch_groups.count(parked_group)) continue;
           if (std::any_of(it->second.begin(), it->second.end(), [&](const Copy& k) { return batch_groups.count(k.group) != 0; })) continue;
           // all kept copies are non-batch: bring this one back, park them
-          const auto label = RelPath(folder, base) + L"  E" + Num2(*parsed.episode);
+          const auto label = RelPath(folder, base) + L"  " + slot_label(it->first);
           plan.console.push_back(std::wstring(L"[") + (apply ? L"swapped" : L"would swap") + L"] " + label + L": batch copy back: " + name);
-          std::vector<std::pair<fs::path, fs::path>> pairs;
-          for (const auto& f : related_of(dup_dir, name)) pairs.push_back({dup_dir / f, folder / f});
-          for (const auto& k : it->second)
-            for (const auto& f : related_of(folder, k.name)) pairs.push_back({folder / f, dup_dir / f});
-          // park first, then restore, so names never collide
-          std::stable_sort(pairs.begin(), pairs.end(), [&](const auto& a, const auto& b) { return a.second.parent_path() == dup_dir && b.second.parent_path() != dup_dir; });
-          for (const auto& [src, dest] : pairs) {
-            std::error_code xec;
-            if (fs::exists(dest, xec)) { plan.console.push_back(L"   (skipped, exists: " + dest.filename().wstring() + L")"); continue; }
-            std::wstring error;
-            if (apply && !(options.undo->Append({src, dest}, &error) && MoveFileNoOverwrite(src, dest, &error))) {
-              plan.findings.push_back({"move-failed", src.wstring(), error, {}});
-              continue;
+          // Each group is a video followed by its subtitles: they stay with a video that does not move.
+          // Park first, then restore, so names never collide.
+          const auto move_group = [&](const fs::path& from_dir, const fs::path& to_dir, const std::wstring& video) {
+            const auto related = related_of(from_dir, video);
+            for (size_t i = 0; i < related.size(); ++i) {
+              const auto src = from_dir / related[i];
+              const auto dest = to_dir / related[i];
+              std::error_code xec;
+              const bool exists = fs::exists(dest, xec);
+              if (exists) plan.console.push_back(L"   (skipped, exists: " + dest.filename().wstring() + L")");
+              if (exists || (apply && !LoggedMove(plan, *options.undo, src, dest))) {
+                if (i == 0) break;
+                continue;
+              }
+              plan.items.push_back({{src, dest}, "duplicate"});
             }
-            plan.items.push_back({{src, dest}, "duplicate"});
-          }
+          };
+          for (const auto& k : it->second) move_group(folder, dup_dir, k.name);
+          move_group(dup_dir, folder, name);
           ++resolved;
         }
       }
@@ -447,13 +468,13 @@ Plan PlanDedupe(const Options& options) {
           if (!e.is_regular_file(dec) || !IsVideoExt(SplitExt(name).second) || IsExtra(name)) continue;
           const auto parsed = ParseFilename(name, folder.wstring());
           if (!parsed.episode || !*parsed.episode) continue;
-          const auto it = by_ep.find(*parsed.episode);
+          const auto it = by_ep.find(slot_of(name, folder, *parsed.episode));
           if (it == by_ep.end()) continue;
           const auto parked_group = ToLowerAscii(Strip(ParseRaw(name).group));
           for (const auto& k : it->second)
             if (batch_groups.count(k.group) && k.group != parked_group) {
               plan.findings.push_back({"duplicate-batch", folder.wstring(),
-                                       L"E" + Num2(*parsed.episode) + L": kept batch copy, other release parked in Duplicates",
+                                       slot_label(it->first) + L": kept batch copy, other release parked in Duplicates",
                                        {k.name, std::wstring(kDuplicatesFolder) + L"\\" + name}});
               break;
             }
@@ -463,7 +484,7 @@ Plan PlanDedupe(const Options& options) {
 
     for (auto& [ep, copies] : by_ep) {
       if (copies.size() < 2) continue;
-      const auto label = RelPath(folder, base) + L"  E" + Num2(ep);
+      const auto label = RelPath(folder, base) + L"  " + slot_label(ep);
       const Copy* batch_keep = nullptr;
       {
         std::set<std::wstring> groups;
@@ -484,7 +505,7 @@ Plan PlanDedupe(const Options& options) {
         plan.console.push_back(L"[unresolved: group not in preference list] " + label);
         std::vector<std::wstring> names;
         for (const auto& c : copies) { plan.console.push_back(L"      " + c.name); names.push_back(c.name); }
-        plan.findings.push_back({"duplicate-unresolved", folder.wstring(), L"E" + Num2(ep) + L": group not in preference list", names});
+        plan.findings.push_back({"duplicate-unresolved", folder.wstring(), slot_label(ep) + L": group not in preference list", names});
         continue;
       }
       const int best = *std::min_element(ranks.begin(), ranks.end());
@@ -498,7 +519,7 @@ Plan PlanDedupe(const Options& options) {
           plan.console.push_back(L"[unresolved: same group, same version] " + label);
           std::vector<std::wstring> names;
           for (const auto* c : top) { plan.console.push_back(L"      " + c->name); names.push_back(c->name); }
-          plan.findings.push_back({"duplicate-unresolved", folder.wstring(), L"E" + Num2(ep) + L": same group, same version", names});
+          plan.findings.push_back({"duplicate-unresolved", folder.wstring(), slot_label(ep) + L": same group, same version", names});
           continue;
         }
       }
@@ -515,17 +536,15 @@ Plan PlanDedupe(const Options& options) {
           const auto n = e.path().filename().wstring();
           if (IsSubtitleExt(SplitExt(n).second) && VideoStem(n) == stem) related.push_back(n);
         }
-        for (const auto& f : related) {
+        for (size_t i = 0; i < related.size(); ++i) {
+          const auto& f = related[i];
           const auto src = folder / f;
           const auto dest = folder / kDuplicatesFolder / f;
           std::error_code ec;
-          if (fs::exists(dest, ec)) {
-            plan.console.push_back(L"   (already in " + std::wstring(kDuplicatesFolder) + L": " + f + L")");
-            continue;
-          }
-          std::wstring error;
-          if (apply && !(options.undo->Append({src, dest}, &error) && MoveFileNoOverwrite(src, dest, &error))) {
-            plan.findings.push_back({"move-failed", src.wstring(), error, {}});
+          const bool exists = fs::exists(dest, ec);
+          if (exists) plan.console.push_back(L"   (already in " + std::wstring(kDuplicatesFolder) + L": " + f + L")");
+          if (exists || (apply && !LoggedMove(plan, *options.undo, src, dest))) {
+            if (i == 0) break;  // the video stays: so do its subtitles
             continue;
           }
           plan.items.push_back({{src, dest}, "duplicate"});
@@ -543,6 +562,7 @@ Plan PlanDedupe(const Options& options) {
 
 Plan CheckSubtitles(const Options& options) {
   using namespace detail;
+  ForgetListErrors();
   Plan plan;
   for (const auto& show : ListShows(options.root)) {
     std::set<std::wstring> video_stems;
@@ -561,6 +581,7 @@ Plan CheckSubtitles(const Options& options) {
                                L"no video with this name in the folder", {show.path.wstring()}});
     }
   }
+  NoteListErrors(plan.findings, plan.console);
   return plan;
 }
 

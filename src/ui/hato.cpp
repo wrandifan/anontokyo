@@ -52,6 +52,9 @@ namespace fs = std::filesystem;
 
 std::atomic<bool> busy{false};
 
+constexpr DWORD kHatoIdleTimeout = 15 * 60 * 1000;        // no output for this long
+constexpr DWORD kHatoTotalTimeout = 6 * 60 * 60 * 1000;   // a whole library can take hours
+
 // Progress of a fetch in the shared task panel (see ui/tasks.h). Empty text ends it.
 void Progress(const std::wstring& text, size_t done = 0, size_t total = 0) {
   ChangeStatusText(text);
@@ -104,57 +107,32 @@ fs::path ExeDirectory() {
 // `on_line` gets every line of stdout (NDJSON from --json) as it arrives.
 bool RunProcess(const HatoRun& run, const std::wstring& arguments,
                 const std::function<void(const std::string&)>& on_line, Summary& summary) {
-  SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
-  HANDLE read_pipe = nullptr, write_pipe = nullptr;
-  if (!::CreatePipe(&read_pipe, &write_pipe, &sa, 0)) {
-    summary.error = L"Could not create a pipe for Hato.";
-    return false;
-  }
-  ::SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
-
   // Hato keeps everything under our data folder, never in the user's profile
   ::SetEnvironmentVariableW(L"HATO_CACHE", run.root.c_str());
   ::SetEnvironmentVariableW(L"HATO_CONFIG", run.config_file.empty() ? nullptr : run.config_file.c_str());
 
-  STARTUPINFOW si{};
-  si.cb = sizeof(si);
-  si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
-  si.wShowWindow = SW_HIDE;
-  si.hStdOutput = write_pipe;
-  si.hStdError = write_pipe;
-  si.hStdInput = ::GetStdHandle(STD_INPUT_HANDLE);
-  PROCESS_INFORMATION pi{};
-  std::wstring command = L"\"" + run.exe.wstring() + L"\" " + arguments;
-  const BOOL started = ::CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE,
-                                        CREATE_NO_WINDOW, nullptr, run.exe.parent_path().c_str(), &si, &pi);
-  ::CloseHandle(write_pipe);
-  if (!started) {
-    ::CloseHandle(read_pipe);
-    summary.error = L"Could not start hato-cli.exe.";
-    return false;
-  }
-
   std::string pending;
-  char buffer[4096];
-  DWORD read = 0;
-  while (::ReadFile(read_pipe, buffer, sizeof(buffer), &read, nullptr) && read > 0) {
-    pending.append(buffer, read);
+  const int code = RunHidden(L"\"" + run.exe.wstring() + L"\" " + arguments, run.exe.parent_path().wstring(),
+                             kHatoIdleTimeout, kHatoTotalTimeout, [&](const char* data, size_t size) {
+    pending.append(data, size);
     for (size_t nl; (nl = pending.find('\n')) != std::string::npos;) {
       std::string line = pending.substr(0, nl);
       pending.erase(0, nl + 1);
       if (!line.empty() && line.back() == '\r') line.pop_back();
       if (!line.empty()) on_line(line);
     }
+  });
+  if (code == kRunNotStarted) {
+    summary.error = L"Could not start hato-cli.exe.";
+    return false;
+  }
+  if (code == kRunTimedOut) {
+    summary.error = L"Hato stopped responding and was closed.";
+    summary.exit_code = code;
+    return false;
   }
   if (!pending.empty()) on_line(pending);
-
-  ::WaitForSingleObject(pi.hProcess, INFINITE);
-  DWORD code = 0;
-  ::GetExitCodeProcess(pi.hProcess, &code);
-  summary.exit_code = static_cast<int>(code);
-  ::CloseHandle(pi.hProcess);
-  ::CloseHandle(pi.hThread);
-  ::CloseHandle(read_pipe);
+  summary.exit_code = code;
   return true;
 }
 
@@ -220,6 +198,92 @@ std::wstring Describe(const Summary& s, bool dry_run) {
 }
 
 }  // namespace
+
+int RunHidden(const std::wstring& command_line, const std::wstring& working_directory,
+              DWORD idle_timeout_ms, DWORD total_timeout_ms,
+              const std::function<void(const char*, size_t)>& on_data) {
+  SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+  HANDLE read_pipe = nullptr, write_pipe = nullptr;
+  if (!::CreatePipe(&read_pipe, &write_pipe, &sa, 0))
+    return kRunNotStarted;
+  ::SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
+  const HANDLE nul = ::CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr);
+
+  // Name the handles the child gets, so helpers started at the same time don't hold each other's pipes
+  HANDLE inherited[2] = {write_pipe, nul};
+  const DWORD inherited_count = nul != INVALID_HANDLE_VALUE ? 2 : 1;
+  SIZE_T attribute_size = 0;
+  ::InitializeProcThreadAttributeList(nullptr, 1, 0, &attribute_size);
+  std::vector<char> attribute_buffer(attribute_size);
+  auto* attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attribute_buffer.data());
+  const bool initialized = ::InitializeProcThreadAttributeList(attributes, 1, 0, &attribute_size) != FALSE;
+
+  STARTUPINFOEXW si{};
+  si.StartupInfo.cb = sizeof(si);
+  si.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+  si.StartupInfo.wShowWindow = SW_HIDE;
+  si.StartupInfo.hStdOutput = write_pipe;
+  si.StartupInfo.hStdError = write_pipe;
+  si.StartupInfo.hStdInput = nul != INVALID_HANDLE_VALUE ? nul : nullptr;
+  si.lpAttributeList = attributes;
+  PROCESS_INFORMATION pi{};
+  std::wstring command = command_line;
+  const BOOL started =
+      initialized &&
+      ::UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited,
+                                  inherited_count * sizeof(HANDLE), nullptr, nullptr) &&
+      ::CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE,
+                       CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT, nullptr,
+                       working_directory.c_str(), &si.StartupInfo, &pi);
+  if (initialized) ::DeleteProcThreadAttributeList(attributes);
+  ::CloseHandle(write_pipe);
+  if (nul != INVALID_HANDLE_VALUE) ::CloseHandle(nul);
+  if (!started) {
+    ::CloseHandle(read_pipe);
+    return kRunNotStarted;
+  }
+  const HANDLE job = ::CreateJobObjectW(nullptr, nullptr);
+  const bool in_job = job && ::AssignProcessToJobObject(job, pi.hProcess);
+  ::ResumeThread(pi.hThread);
+
+  // Poll: a blocking read could wait forever (a hung child, or a grandchild holding the pipe open)
+  const ULONGLONG start = ::GetTickCount64();
+  ULONGLONG last_output = start;
+  bool timed_out = false;
+  char buffer[8192];
+  for (;;) {
+    const bool exited = ::WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0;
+    DWORD available = 0;
+    const bool open = ::PeekNamedPipe(read_pipe, nullptr, 0, nullptr, &available, nullptr) != FALSE;
+    if (open && available) {
+      DWORD read = 0;
+      if (!::ReadFile(read_pipe, buffer, sizeof(buffer), &read, nullptr) || !read) break;
+      last_output = ::GetTickCount64();
+      on_data(buffer, read);
+    } else if (exited) {
+      break;
+    }
+    const ULONGLONG now = ::GetTickCount64();
+    if (now - last_output > idle_timeout_ms || now - start > total_timeout_ms) {
+      timed_out = true;
+      break;
+    }
+    if (!open || !available) ::Sleep(30);
+  }
+
+  if (timed_out) {
+    if (in_job) ::TerminateJobObject(job, 1);
+    else ::TerminateProcess(pi.hProcess, 1);
+    ::WaitForSingleObject(pi.hProcess, 10000);
+  }
+  DWORD code = 1;
+  ::GetExitCodeProcess(pi.hProcess, &code);
+  if (job) ::CloseHandle(job);
+  ::CloseHandle(pi.hThread);
+  ::CloseHandle(pi.hProcess);
+  ::CloseHandle(read_pipe);
+  return timed_out ? kRunTimedOut : static_cast<int>(code);
+}
 
 void PostToUi(std::function<void()> function) {
   auto* heap = new std::function<void()>(std::move(function));
@@ -394,6 +458,31 @@ std::wstring PickFile(const JimakuInfo& info, const std::wstring& group, int epi
   return best;
 }
 
+// Japanese subtitle files already beside `video`: they are moved to "Originals" before `sync --force`
+// writes, so nothing the user had is overwritten. Returns (where it was, where it is now).
+using Moved = std::vector<std::pair<fs::path, fs::path>>;
+
+bool SetAsideSubtitles(const fs::path& video, Moved& moved) {
+  const auto originals = video.parent_path() / L"Originals";
+  std::error_code ec;
+  for (const wchar_t* ext : {L".ja.ass", L".ja.ssa", L".ja.srt", L".ja.vtt"}) {
+    const auto file = video.parent_path() / (video.stem().wstring() + ext);
+    if (!fs::exists(file, ec)) continue;
+    fs::create_directories(originals, ec);
+    auto target = originals / file.filename();
+    for (int i = 2; fs::exists(target, ec) && i < 1000; ++i)
+      target = originals / (video.stem().wstring() + L" (" + std::to_wstring(i) + L")" + ext);
+    if (!::MoveFileExW(file.c_str(), target.c_str(), 0)) return false;
+    moved.push_back({file, target});
+  }
+  return true;
+}
+
+// Puts them back where nothing new was written in their place (never overwrites)
+void RestoreSubtitles(const Moved& moved) {
+  for (const auto& [was, is] : moved) ::MoveFileExW(is.c_str(), was.c_str(), 0);
+}
+
 // Measures (or writes) one pair with `hato sync`
 PairResult SyncPair(const HatoRun& run, long long entry, const std::wstring& file, const std::wstring& video,
                     bool write) {
@@ -404,6 +493,18 @@ PairResult SyncPair(const HatoRun& run, long long entry, const std::wstring& fil
   Summary scratch;
   std::wstring arguments = L"sync --json " + std::wstring(write ? L"--force " : L"--dry-run ") + L"--fetch " +
                            std::to_wstring(entry) + L" \"" + file + L"\" \"" + video + L"\"";
+  Moved moved;
+  if (write && !SetAsideSubtitles(video, moved)) {
+    RestoreSubtitles(moved);
+    r.outcome = L"ERROR";
+    r.reason = L"could not set the existing subtitle aside; not written";
+    return r;
+  }
+  struct Restore {  // on every way out, unless the new file was written
+    const Moved& moved;
+    bool keep = false;
+    ~Restore() { if (!keep) RestoreSubtitles(moved); }
+  } restore{moved};
   if (!RunProcess(run, arguments, [&out](const std::string& line) { out = line; }, scratch)) {
     r.outcome = L"ERROR";
     r.reason = scratch.error;
@@ -419,7 +520,8 @@ PairResult SyncPair(const HatoRun& run, long long entry, const std::wstring& fil
   r.reason = StringField(json, "reason");
   r.output = StringField(json, "output_path");
   if (json.contains("match_rate") && json["match_rate"].is_number()) r.rate = json["match_rate"].get<double>();
-  r.written = json.value("written", false);
+  r.written = json.contains("written") && json["written"].is_boolean() && json["written"].get<bool>();
+  restore.keep = r.written;
   return r;
 }
 
@@ -427,6 +529,27 @@ PairResult SyncPair(const HatoRun& run, long long entry, const std::wstring& fil
 // reaches the accept rate wins, otherwise the best measured one is shown.
 // An unattended run (auto-organize) answers every question itself and shows no message boxes.
 std::atomic<bool> g_unattended{false};
+
+// A worker thread must not let an exception escape: that ends the whole program. On any error the run
+// stops, the busy flag is released and the user is told.
+template <class F>
+std::thread GuardedThread(F work) {
+  return std::thread([work]() mutable {
+    std::wstring what = L"unexpected error";
+    try {
+      work();
+      return;
+    } catch (const std::exception& e) {
+      what = Utf8(e.what());
+    } catch (...) {
+    }
+    PostToUi([what]() {
+      Progress(L"Hato stopped: " + what);
+      busy = false;
+      g_unattended = false;
+    });
+  });
+}
 
 int Ask(HWND owner, const std::wstring& text, const wchar_t* title) {
   return g_unattended ? IDYES : ::MessageBox(owner, text.c_str(), title, MB_YESNO | MB_ICONQUESTION);
@@ -440,7 +563,7 @@ void RunSourcePairs(std::shared_ptr<HatoRun> run, std::shared_ptr<JimakuInfo> in
                     std::vector<std::wstring> videos, HWND owner, const wchar_t* title, std::function<void()> done) {
   const auto group = Join(groups, L", ");
   Progress(L"Hato: measuring {} episode(s) against {}..."_format(videos.size(), group));
-  std::thread([run, info, groups, group, videos, owner, title, done]() {
+  GuardedThread([run, info, groups, group, videos, owner, title, done]() {
     auto results = std::make_shared<std::vector<PairResult>>();
     size_t index = 0;
     for (const auto& video : videos) {
@@ -488,13 +611,14 @@ void RunSourcePairs(std::shared_ptr<HatoRun> run, std::shared_ptr<JimakuInfo> in
         return done();
       }
       text += L"\nWrite {} subtitle(s) next to the videos (as .ja files)? Matches of {}% or more are accepted.\n"
+              L"Any .ja subtitle already there is moved to the folder's \"Originals\" first.\n"
               L"Play one to check the sync."_format(accepted.size(), static_cast<int>(kAcceptRate * 100));
       if (Ask(owner, text, title) != IDYES)
         return done();
 
       std::vector<PairResult> todo;
       for (const auto* r : accepted) todo.push_back(*r);
-      std::thread([run, info, todo, owner, title, done]() {  // (group is already part of each pair)
+      GuardedThread([run, info, todo, owner, title, done]() {  // (group is already part of each pair)
         int written = 0;
         std::wstring problems;
         size_t n = 0;
@@ -585,7 +709,7 @@ void StartRun(std::shared_ptr<HatoRun> run, std::vector<std::wstring> videos,
 
   Progress(L"Hato: planning {} video(s)..."_format(videos.size()));
 
-  std::thread([run, owner, title, done]() {
+  GuardedThread([run, owner, title, done]() {
     auto plan = std::make_shared<Summary>(RunHato(*run, true, true));
     PostToUi([run, plan, owner, title, done]() {
       Progress(L"");
@@ -598,7 +722,7 @@ void StartRun(std::shared_ptr<HatoRun> run, std::vector<std::wstring> videos,
       if (Ask(owner, question, title) != IDYES)
         return done();
 
-      std::thread([run, owner, title, done]() {
+      GuardedThread([run, owner, title, done]() {
         auto result = std::make_shared<Summary>(RunHato(*run, false, true));
         PostToUi([result, owner, title, done]() {
           Progress(L"Hato: finished.");
@@ -616,7 +740,7 @@ void StartRun(std::shared_ptr<HatoRun> run, std::vector<std::wstring> videos,
 void FetchFolder(std::shared_ptr<HatoRun> run, std::vector<std::wstring> videos, std::vector<std::wstring> default_groups,
                  HWND owner, const wchar_t* title, std::function<void()> done) {
   Progress(L"Hato: looking up the subtitle groups on jimaku.cc...");
-  std::thread([run, videos, default_groups, owner, title, done]() {
+  GuardedThread([run, videos, default_groups, owner, title, done]() {
     auto info = std::make_shared<JimakuInfo>(ListJimakuGroups(*run, videos.front()));
     PostToUi([run, videos, default_groups, info, owner, title, done]() {
       const auto excluded = GetExcludedGroups();

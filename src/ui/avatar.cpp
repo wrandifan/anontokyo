@@ -19,7 +19,7 @@
 #include "ui/avatar.h"
 
 #include <windows.h>
-#include <urlmon.h>
+#include <winhttp.h>
 
 #include <thread>
 
@@ -29,7 +29,7 @@
 #include "ui/dlg/dlg_main.h"
 #include "ui/hato.h"
 
-#pragma comment(lib, "urlmon.lib")
+#pragma comment(lib, "winhttp.lib")
 
 namespace ui {
 
@@ -48,6 +48,57 @@ void LoadFromDisk() {
   avatar_loaded = avatar_image.Load(AvatarFile());
 }
 
+bool IsAniListUrl(const std::string& url) {
+  const std::string scheme = "https://";
+  if (url.compare(0, scheme.size(), scheme) != 0) return false;
+  const auto end = url.find('/', scheme.size());
+  if (end == std::string::npos) return false;
+  const auto host = url.substr(scheme.size(), end - scheme.size());  // no port or user name allowed
+  return host == "anilist.co" || host == "s4.anilist.co";
+}
+
+// Saves an https file of at most 5 MB. Redirects are not followed (they could leave AniList).
+bool Download(const std::wstring& url, const std::wstring& path) {
+  constexpr size_t kMaxSize = 5 * 1024 * 1024;
+  URL_COMPONENTS parts{sizeof(parts)};
+  wchar_t host[256] = L"", file[2048] = L"";
+  parts.lpszHostName = host;
+  parts.dwHostNameLength = 256;
+  parts.lpszUrlPath = file;
+  parts.dwUrlPathLength = 2048;
+  if (!::WinHttpCrackUrl(url.c_str(), 0, 0, &parts)) return false;
+
+  std::string data;
+  bool ok = false;
+  const HINTERNET session = ::WinHttpOpen(L"anontokyo", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+                                          WINHTTP_NO_PROXY_BYPASS, 0);
+  if (session) ::WinHttpSetTimeouts(session, 10000, 10000, 30000, 30000);
+  const HINTERNET connection = session ? ::WinHttpConnect(session, host, parts.nPort, 0) : nullptr;
+  const HINTERNET request = connection ? ::WinHttpOpenRequest(connection, L"GET", file, nullptr, WINHTTP_NO_REFERER,
+                                                              WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE) : nullptr;
+  if (request) {
+    DWORD redirects = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    ::WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY, &redirects, sizeof(redirects));
+    DWORD status = 0, size = sizeof(status);
+    if (::WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+        ::WinHttpReceiveResponse(request, nullptr) &&
+        ::WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                              WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX) &&
+        status == 200) {
+      char buffer[16384];
+      DWORD read = 0;
+      while ((ok = ::WinHttpReadData(request, buffer, sizeof(buffer), &read) != FALSE) && read > 0) {
+        data.append(buffer, read);
+        if (data.size() > kMaxSize) { ok = false; break; }
+      }
+    }
+    ::WinHttpCloseHandle(request);
+  }
+  if (connection) ::WinHttpCloseHandle(connection);
+  if (session) ::WinHttpCloseHandle(session);
+  return ok && !data.empty() && SaveToFile(data, path);
+}
+
 }  // namespace
 
 base::Image* GetAvatar() {
@@ -57,7 +108,7 @@ base::Image* GetAvatar() {
 
 void SetAvatarUrl(const std::string& url) {
   // Only public https image URLs from AniList's CDN are fetched
-  if (url.rfind("https://", 0) != 0 || downloading) return;
+  if (!IsAniListUrl(url) || downloading) return;
   std::string saved;
   ReadFromFile(UrlFile(), saved);
   if (saved == url && FileExists(AvatarFile())) {
@@ -69,7 +120,7 @@ void SetAvatarUrl(const std::string& url) {
   const auto wide_url = StrToWstr(url);
   std::thread([url, target, wide_url]() {
     const auto temp = target + L".part";
-    const bool ok = ::URLDownloadToFileW(nullptr, wide_url.c_str(), temp.c_str(), 0, nullptr) == S_OK;
+    const bool ok = Download(wide_url, temp);
     PostToUi([=]() {
       downloading = false;
       if (ok && ::MoveFileExW(temp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING)) {

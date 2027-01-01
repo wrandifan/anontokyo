@@ -26,6 +26,7 @@
 #include <filesystem>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -105,6 +106,12 @@ public:
   void SetRomaji(int id, const std::wstring& title);
 
 private:
+  bool Read(const std::filesystem::path& file);  // Load without the file lock
+
+  // Decisions made since the last save: only these override what is on disk.
+  mutable std::set<std::wstring> changed_entries_;
+  mutable std::set<int> changed_ids_, changed_romaji_;
+
   std::map<std::wstring, Entry> entries_;   // by title/alias
   std::map<int, Entry> ids_;                // "id:<n>"
   std::map<int, std::wstring> romaji_;      // "romaji:<n>"

@@ -224,12 +224,17 @@ std::optional<std::vector<Media>> AniListCatalog::Search(const std::wstring& ter
     return std::nullopt;
   }
   std::vector<Media> out;
-  const auto& page = parsed["data"]["Page"];
-  if (page.is_object() && page.contains("media") && page["media"].is_array()) {
-    for (const auto& item : page["media"]) {
-      out.push_back(ParseMedia(item));
-      by_id_[out.back().id] = out.back();
-    }
+  const auto& data = parsed["data"];
+  if (!data.contains("Page") || !data["Page"].is_object() || !data["Page"].contains("media") ||
+      !data["Page"]["media"].is_array()) {  // not the same as "no result"
+    last_error_ = L"unexpected AniList response";
+    return std::nullopt;
+  }
+  for (const auto& item : data["Page"]["media"]) {
+    auto media = ParseMedia(item);
+    if (!media.id) continue;
+    by_id_[media.id] = media;
+    out.push_back(std::move(media));
   }
   return out;
 }
@@ -245,7 +250,7 @@ std::optional<Media> AniListCatalog::ById(int id) {
   if (!response) return std::nullopt;
   const auto parsed = json::parse(*response, nullptr, false);
   if (parsed.is_discarded() || !parsed.contains("data") || !parsed["data"].is_object() ||
-      !parsed["data"]["Media"].is_object())
+      !parsed["data"].contains("Media") || !parsed["data"]["Media"].is_object())
     return std::nullopt;
   auto media = ParseMedia(parsed["data"]["Media"]);
   by_id_[id] = media;
